@@ -3939,9 +3939,16 @@ function triggerHost(renderer: RenderResult, id?: string) {
 
 test('Tray.Trigger morphs open after measuring, hides the trigger while open, and morphs back on dismiss', () => {
   mockCompletions.length = 0;
+  const triggerRect = { x: 96, y: 740, width: 198, height: 52 };
+  const hostRect = { x: 4, y: 24, width: 390, height: 800 };
   const measureSpy = jest
     .spyOn(TrayTriggerModule, 'measureTriggerNode')
-    .mockReturnValue({ x: 96, y: 740, width: 198, height: 52 });
+    .mockImplementation((node) => {
+      const modal = (
+        node as { props?: { accessibilityViewIsModal?: boolean } } | null
+      )?.props?.accessibilityViewIsModal;
+      return modal ? hostRect : triggerRect;
+    });
   try {
     const onPresent = jest.fn();
     const onDismiss = jest.fn();
@@ -3961,11 +3968,11 @@ test('Tray.Trigger morphs open after measuring, hides the trigger while open, an
         </Tray.Trigger>
       );
     }
-    const renderer = renderComponent(
+    const renderTree = (bg = '#151816') => (
       <Tray.Provider>
         <Launcher />
         <Tray.Stack
-          backgroundColor="#151816"
+          backgroundColor={bg}
           onPresent={onPresent}
           onDismiss={onDismiss}
         >
@@ -3978,6 +3985,7 @@ test('Tray.Trigger morphs open after measuring, hides the trigger while open, an
         </Tray.Stack>
       </Tray.Provider>
     );
+    const renderer = renderComponent(renderTree());
 
     act(() => trayRef.present('form'));
     // Before first measurement, the real trigger stays visible so frame 0 does not flash.
@@ -4028,6 +4036,12 @@ test('Tray.Trigger morphs open after measuring, hides the trigger while open, an
     expect(sheet(renderer).props.index).toBe(1);
     expect(onDismiss).not.toHaveBeenCalled();
     expect(mockCompletions.length).toBeGreaterThan(0);
+    // Morph origin aligns to the overlay host bounds rather than window height.
+    act(() => renderer.rerender(renderTree('#151817')));
+    expect(cardStyle(renderer).left).toBe(triggerRect.x - hostRect.x);
+    expect(cardStyle(renderer).bottom).toBe(
+      hostRect.y + hostRect.height - (triggerRect.y + triggerRect.height)
+    );
 
     act(() => {
       for (const finish of mockCompletions.splice(0)) finish(true);

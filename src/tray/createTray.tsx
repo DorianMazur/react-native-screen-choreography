@@ -612,6 +612,23 @@ function TrayHost<P extends TrayParamList>({
   const triggerY = useSharedValue(trigger?.rect.y ?? 0);
   const triggerWidth = useSharedValue(trigger?.rect.width ?? 0);
   const triggerHeight = useSharedValue(trigger?.rect.height ?? 0);
+  const hostLeft = useSharedValue(0);
+  const hostBottom = useSharedValue(height);
+  const hostRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  const syncHostRect = useCallback(() => {
+    const rect = measureTriggerNode(
+      hostRef.current as unknown as {
+        getBoundingClientRect?: () => DOMRect;
+      } | null
+    );
+    if (rect) {
+      hostLeft.value = rect.x;
+      hostBottom.value = rect.y + rect.height;
+    } else {
+      hostLeft.value = 0;
+      hostBottom.value = height;
+    }
+  }, [height, hostLeft, hostBottom]);
   const morphOpened = useRef(!morphEnabled);
   const morphClosed = useRef(false);
   const triggerBg = trigger?.backgroundColor;
@@ -657,6 +674,7 @@ function TrayHost<P extends TrayParamList>({
     )
       return;
     morphOpened.current = true;
+    syncHostRect();
     sheetDragIndex.value = 1;
     morphProgress.value = animateTrayValue(1, animation, (finished) => {
       'worklet';
@@ -670,6 +688,7 @@ function TrayHost<P extends TrayParamList>({
     animation,
     morphProgress,
     sheetDragIndex,
+    syncHostRect,
     handleMorphOpenEnd,
   ]);
   useLayoutEffect(() => {
@@ -680,6 +699,7 @@ function TrayHost<P extends TrayParamList>({
       return;
     }
     morphClosed.current = true;
+    syncHostRect();
     const fresh = triggers.capture(trigger.id);
     if (fresh) {
       triggerX.value = fresh.rect.x;
@@ -706,6 +726,7 @@ function TrayHost<P extends TrayParamList>({
     triggerY,
     triggerWidth,
     triggerHeight,
+    syncHostRect,
   ]);
   const handlePositionChange = useEvent<{ position: number; index: number }>(
     (event) => {
@@ -955,9 +976,11 @@ function TrayHost<P extends TrayParamList>({
       const toBottom = settledGap;
       const toW = width - 2 * settledMargin;
       const toH = Math.max(headerHeight, cardHeight.value);
-      const fromX = triggerX.value;
+      const fromX = triggerX.value - hostLeft.value;
       const fromBottom =
-        height - keyboardHeight.value - (triggerY.value + triggerHeight.value);
+        hostBottom.value -
+        keyboardHeight.value -
+        (triggerY.value + triggerHeight.value);
       const fromW = triggerWidth.value;
       const fromH = triggerHeight.value;
       const toRadiusTop = 30 * (1 - expanded);
@@ -1326,6 +1349,9 @@ function TrayHost<P extends TrayParamList>({
   return (
     <KeyboardContext.Provider value={keyboardState}>
       <View
+        ref={hostRef}
+        collapsable={false}
+        onLayout={syncHostRect}
         style={styles.fill}
         pointerEvents="box-none"
         accessibilityViewIsModal
