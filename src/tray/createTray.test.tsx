@@ -29,6 +29,7 @@ import { useTrayKeyboard } from './useTrayKeyboard';
 import { useTrayGeometry } from './TrayChoreography';
 import { TrayHeaderLayer } from './TrayHeaderLayer';
 import * as TrayChoreographyModule from './TrayChoreography';
+import * as TrayTriggerModule from './trigger';
 import { TransitionCoordinator } from '../core/TransitionCoordinator';
 import type { KeyboardHandler } from 'react-native-keyboard-controller';
 import type {
@@ -83,6 +84,7 @@ jest.mock('react-native-worklets', () => ({
     fn(...args),
 }));
 jest.mock('@swmansion/react-native-bottom-sheet', () => ({
+  BottomSheet: 'BottomSheet',
   BottomSheetProvider: ({ children }: { children: React.ReactNode }) =>
     children,
   ModalBottomSheet: 'BottomSheet',
@@ -3925,3 +3927,229 @@ function layoutPage(
     })
   );
 }
+
+function triggerHost(renderer: RenderResult, id?: string) {
+  const triggers = renderer.UNSAFE_getAllByType(Tray.Trigger);
+  const trigger =
+    id === undefined
+      ? triggers[0]!
+      : triggers.find((node) => node.props.id === id)!;
+  return trigger.findByType(View);
+}
+
+test('Tray.Trigger morphs open after measuring, hides the trigger while open, and morphs back on dismiss', () => {
+  mockCompletions.length = 0;
+  const measureSpy = jest
+    .spyOn(TrayTriggerModule, 'measureTriggerNode')
+    .mockReturnValue({ x: 96, y: 740, width: 198, height: 52 });
+  try {
+    const onPresent = jest.fn();
+    const onDismiss = jest.fn();
+    let trayRef!: TrayNavigation<Routes>;
+    function Launcher() {
+      trayRef = Tray.useTray();
+      return (
+        <Tray.Trigger style={{ borderRadius: 26, backgroundColor: '#242A26' }}>
+          <Pressable
+            testID="trigger-child"
+            accessibilityRole="button"
+            accessibilityLabel="Quick action"
+            onPress={() => trayRef.present('form')}
+          >
+            <Text>Quick action</Text>
+          </Pressable>
+        </Tray.Trigger>
+      );
+    }
+    const renderer = renderComponent(
+      <Tray.Provider>
+        <Launcher />
+        <Tray.Stack
+          backgroundColor="#151816"
+          onPresent={onPresent}
+          onDismiss={onDismiss}
+        >
+          <Tray.Screen
+            name="form"
+            component={Form}
+            options={{ title: 'Form' }}
+          />
+          <Tray.Screen name="preview" component={Preview} />
+        </Tray.Stack>
+      </Tray.Provider>
+    );
+
+    act(() => trayRef.present('form'));
+    // Before first measurement, the real trigger stays visible so frame 0 does not flash.
+    expect(
+      StyleSheet.flatten(triggerHost(renderer).props.style)?.opacity
+    ).not.toBe(0);
+    expect(sheet(renderer).props.animateIn).toBe(false);
+    expect(onPresent).not.toHaveBeenCalled();
+
+    layoutPage(renderer, Form, 220);
+    // Once measured, the real trigger hides and the open morph animation runs.
+    expect(StyleSheet.flatten(triggerHost(renderer).props.style)?.opacity).toBe(
+      0
+    );
+    expect(mockCompletions.length).toBeGreaterThan(0);
+
+    act(() => {
+      for (const finish of mockCompletions.splice(0)) finish(true);
+    });
+    expect(onPresent).toHaveBeenCalledTimes(1);
+    expect(StyleSheet.flatten(triggerHost(renderer).props.style)?.opacity).toBe(
+      0
+    );
+
+    // Programmatic dismiss keeps the sheet at index 1 and reverses the morph to 0.
+    act(() => trayRef.dismiss());
+    expect(sheet(renderer).props.index).toBe(1);
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(mockCompletions.length).toBeGreaterThan(0);
+
+    act(() => {
+      for (const finish of mockCompletions.splice(0)) finish(true);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(renderer.UNSAFE_queryAllByType('BottomSheet' as never)).toHaveLength(
+      0
+    );
+    expect(
+      StyleSheet.flatten(triggerHost(renderer).props.style)?.opacity
+    ).not.toBe(0);
+  } finally {
+    measureSpy.mockRestore();
+  }
+});
+
+test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and trigger: false opt-out', () => {
+  mockCompletions.length = 0;
+  const measureSpy = jest
+    .spyOn(TrayTriggerModule, 'measureTriggerNode')
+    .mockReturnValue({ x: 100, y: 740, width: 160, height: 52 });
+  try {
+    const onDismiss = jest.fn();
+    let trayRef!: TrayNavigation<Routes>;
+    function Launcher() {
+      trayRef = Tray.useTray();
+      return (
+        <Tray.Trigger id="fab" borderRadius={28} backgroundColor="#242A26">
+          <Pressable testID="fab-child" onPress={() => trayRef.present('form')}>
+            <Text>FAB</Text>
+          </Pressable>
+        </Tray.Trigger>
+      );
+    }
+    const renderer = renderComponent(
+      <Tray.Provider>
+        <Launcher />
+        <Tray.Stack onDismiss={onDismiss}>
+          <Tray.Screen name="form" component={Form} />
+          <Tray.Screen name="preview" component={Preview} />
+        </Tray.Stack>
+      </Tray.Provider>
+    );
+
+    // Opting out of morphing uses the regular native sheet animateIn path.
+    act(() => trayRef.present('form', undefined, { trigger: false }));
+    expect(sheet(renderer).props.animateIn).toBe(true);
+    act(() => {
+      sheet(renderer).props.onSettle(1);
+      trayRef.dismiss();
+      sheet(renderer).props.onSettle(0);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    // Presenting with the named trigger morphs open and lets a drag dismiss natively.
+    act(() => trayRef.present('form', undefined, { trigger: 'fab' }));
+    expect(sheet(renderer).props.animateIn).toBe(false);
+    layoutPage(renderer, Form, 200);
+    act(() => {
+      for (const finish of mockCompletions.splice(0)) finish(true);
+    });
+    expect(
+      StyleSheet.flatten(triggerHost(renderer, 'fab').props.style)?.opacity
+    ).toBe(0);
+
+    // User drag commits to closed: sheet moves to index 0 and reveals the trigger.
+    act(() => sheet(renderer).props.onIndexChange(0));
+    expect(sheet(renderer).props.index).toBe(0);
+    expect(
+      StyleSheet.flatten(triggerHost(renderer, 'fab').props.style)?.opacity
+    ).not.toBe(0);
+
+    // Cancelling the drag hides the trigger again and keeps the tray open.
+    act(() => sheet(renderer).props.onIndexChange(1));
+    expect(sheet(renderer).props.index).toBe(1);
+    expect(
+      StyleSheet.flatten(triggerHost(renderer, 'fab').props.style)?.opacity
+    ).toBe(0);
+
+    // Completing a drag dismissal settles cleanly.
+    act(() => {
+      sheet(renderer).props.onIndexChange(0);
+      sheet(renderer).props.onSettle(0);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(2);
+    expect(
+      StyleSheet.flatten(triggerHost(renderer, 'fab').props.style)?.opacity
+    ).not.toBe(0);
+  } finally {
+    measureSpy.mockRestore();
+  }
+});
+
+test('Tray.Trigger dismissal before measurement suppresses onPresent and closes cleanly', () => {
+  mockCompletions.length = 0;
+  const measureSpy = jest
+    .spyOn(TrayTriggerModule, 'measureTriggerNode')
+    .mockReturnValue({ x: 80, y: 740, width: 200, height: 52 });
+  try {
+    const onPresent = jest.fn();
+    const onDismiss = jest.fn();
+    let trayRef!: TrayNavigation<Routes>;
+    function Launcher() {
+      trayRef = Tray.useTray();
+      return (
+        <Tray.Trigger>
+          <View testID="trigger-child" />
+        </Tray.Trigger>
+      );
+    }
+    const renderer = renderComponent(
+      <Tray.Provider>
+        <Launcher />
+        <Tray.Stack onPresent={onPresent} onDismiss={onDismiss}>
+          <Tray.Screen name="form" component={Form} />
+          <Tray.Screen name="preview" component={Preview} />
+        </Tray.Stack>
+      </Tray.Provider>
+    );
+
+    act(() => trayRef.present('form'));
+    act(() => trayRef.dismiss());
+    expect(onPresent).not.toHaveBeenCalled();
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(renderer.UNSAFE_queryAllByType('BottomSheet' as never)).toHaveLength(
+      0
+    );
+  } finally {
+    measureSpy.mockRestore();
+  }
+});
+
+test('Tray.Trigger throws when rendered outside its Tray.Provider', () => {
+  const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect(() =>
+      renderComponent(
+        <Tray.Trigger>
+          <View />
+        </Tray.Trigger>
+      )
+    ).toThrow('Tray.Trigger must be used inside its Tray.Provider.');
+  } finally {
+    spy.mockRestore();
+  }
+});

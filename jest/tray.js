@@ -140,6 +140,10 @@ function createTray() {
   function Screen() {
     throw new Error('Tray.Screen must be declared inside its Tray.Stack.');
   }
+  function Trigger({ style, children }) {
+    useStore();
+    return React.createElement(View, { style }, children);
+  }
   function useStore() {
     const store = React.useContext(Store);
     if (!store) throw new Error('Tray hooks require their Tray.Provider.');
@@ -276,6 +280,7 @@ function createTray() {
     Provider,
     Stack,
     Screen,
+    Trigger,
     useTray,
     useTrayState,
     useFocusEffect,

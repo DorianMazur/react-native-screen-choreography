@@ -9,7 +9,7 @@ Import from `react-native-screen-choreography/tray`. See [Build a dynamic tray](
 
 ## `createTray`
 
-`createTray<Routes>()` returns `{ Provider, Stack, Screen, useTray, useTrayState, useFocusEffect, useKeyboard }`. Call it outside render. Each provider owns an independent stack. `useTray` and `useTrayState` find the nearest provider from the same factory; `useFocusEffect` and `useKeyboard` also require one of that provider's screens or custom header components.
+`createTray<Routes>()` returns `{ Provider, Stack, Screen, Trigger, useTray, useTrayState, useFocusEffect, useKeyboard }`. Call it outside render. Each provider owns an independent stack. `useTray`, `useTrayState`, and `Trigger` find the nearest provider from the same factory; `useFocusEffect` and `useKeyboard` also require one of that provider's screens or custom header components.
 
 Mount the provider in your root layout or around a feature, outside `ChoreographyScreen`. It requires an app-level `KeyboardProvider` from `react-native-keyboard-controller` and manages its own native sheet provider. Present one tray at a time.
 
@@ -133,14 +133,14 @@ Full-screen views fill the available window with no outside spacing or rounded c
 
 Returned by `useTray()` and passed to screens and custom headers as `tray`. Actions stay stable for that provider, screen, or header instance. Using them does not subscribe a component to stack changes.
 
-| Member                         | Behavior                                           |
-| ------------------------------ | -------------------------------------------------- |
-| `present(name, params)`        | Open a fresh root, replacing any current stack.    |
-| `push(name, params, options?)` | Add a screen, optionally with a shared transition. |
-| `replace(name, params)`        | Replace the current screen.                        |
-| `back()`                       | Return to the previous screen; close at the root.  |
-| `popToRoot()`                  | Return to the first screen.                        |
-| `dismiss()`                    | Close the whole tray.                              |
+| Member                            | Behavior                                           |
+| --------------------------------- | -------------------------------------------------- |
+| `present(name, params, options?)` | Open a fresh root, replacing any current stack.    |
+| `push(name, params, options?)`    | Add a screen, optionally with a shared transition. |
+| `replace(name, params)`           | Replace the current screen.                        |
+| `back()`                          | Return to the previous screen; close at the root.  |
+| `popToRoot()`                     | Return to the first screen.                        |
+| `dismiss()`                       | Close the whole tray.                              |
 
 Parameters are optional only when the route type includes `undefined`. Methods return `void`. Navigation dismisses the keyboard without restoring input focus on Back; ignored pushes leave the keyboard alone.
 
@@ -149,6 +149,28 @@ Parameters are optional only when the route type includes `undefined`. Methods r
 An incoming screen can receive taps before its transition finishes, including forward navigation, Back, and `popToRoot()`. Its first `push` waits for completion, including any shared-element handoff, then runs automatically. Further pushes are ignored while that request is pending. This applies to actions bound to the incoming screen or its header; outgoing screens and actions obtained outside screens cannot queue a push during a transition.
 
 Other navigation requests can wait for an in-progress transition. Dismissal clears pending navigation. A `present()` during closing waits until the sheet closes; the latest request wins. Other commands do nothing while closed or closing.
+
+## `TrayPresentOptions`
+
+Pass `{ trigger }` as the third argument to `present` to control morphing from a `Tray.Trigger`:
+
+| Option    | Default     | Meaning                                                                             |
+| --------- | ----------- | ----------------------------------------------------------------------------------- |
+| `trigger` | `'default'` | Match a named `Tray.Trigger`, or pass `false` to open with the default sheet entry. |
+
+## `TrayTriggerProps`
+
+Wrap a launcher button in `Tray.Trigger` inside its `Tray.Provider` to morph that button directly into the tray card on open and back into the button on dismissal:
+
+| Prop              | Default     | Meaning                                                                               |
+| ----------------- | ----------- | ------------------------------------------------------------------------------------- |
+| `id`              | `'default'` | Identifier matched by `tray.present(..., { trigger })`.                               |
+| `style`           | —           | Wrapper style; `borderRadius` and `backgroundColor` are read for morphing by default. |
+| `borderRadius`    | Inferred    | Override the starting and ending corner radius for the morph.                         |
+| `backgroundColor` | Inferred    | Override the starting and ending surface color for the morph.                         |
+| `children`        | Required    | The trigger button rendered at rest and crossfaded during morphing.                   |
+
+While open, the trigger hides without collapsing its layout space. Programmatic dismissal, Close, backdrop taps, and root Back morph the tray back into the trigger; dragging down continues to dismiss with the native sheet gesture. With Reduce Motion enabled, the tray opens and closes without morphing.
 
 ## `TrayNavigationOptions`
 

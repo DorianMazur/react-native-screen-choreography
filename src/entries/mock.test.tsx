@@ -56,7 +56,12 @@ test('a mocked tray presents declared screens, retains local state on Back, and 
     const tray = Tray.useTray();
     const depth = Tray.useTrayState((state) => state.depth);
     return (
-      <Button title={`Open (${depth})`} onPress={() => tray.present('list')} />
+      <Tray.Trigger>
+        <Button
+          title={`Open (${depth})`}
+          onPress={() => tray.present('list')}
+        />
+      </Tray.Trigger>
     );
   }
   function List() {

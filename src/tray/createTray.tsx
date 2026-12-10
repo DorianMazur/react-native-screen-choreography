@@ -22,13 +22,18 @@ import {
 } from 'react-native';
 import type { ColorValue, ViewStyle } from 'react-native';
 import {
+  BottomSheet,
   BottomSheetProvider,
   ModalBottomSheet,
+  type BottomSheetProps,
 } from '@swmansion/react-native-bottom-sheet';
 import Animated, {
+  interpolate,
+  interpolateColor,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
+  useEvent,
   useReducedMotion,
   useSharedValue,
 } from 'react-native-reanimated';
@@ -54,6 +59,14 @@ import type { TrayScreenMap } from './declarations';
 import type { TrayAction, TrayEntry, TrayStackState } from './stack';
 import { createTrayStateStore } from './state';
 import { TrayDiagnosticsContext } from './diagnostics';
+import {
+  DEFAULT_TRIGGER_ID,
+  createTrayTriggerRegistry,
+  measureTriggerNode,
+  resolveTriggerAppearance,
+  type TrayTriggerRegistry,
+  type TrayTriggerSnapshot,
+} from './trigger';
 import type {
   TrayFocusEffectOptions,
   TrayHeaderProps,
@@ -61,12 +74,14 @@ import type {
   TrayNavigation,
   TrayNavigationOptions,
   TrayParamList,
+  TrayPresentOptions,
   TrayProviderProps,
   TrayRoute,
   TrayScreenDeclarationProps,
   TrayScreenProps,
   TrayStackProps,
   TrayState,
+  TrayTriggerProps,
 } from './types';
 
 const DETENTS = [0, 'content'] as const;
@@ -84,6 +99,7 @@ export function createTray<P extends TrayParamList>() {
   > | null>(null);
   const ScreenContext = createContext<string | undefined>(undefined);
   const KeyboardContext = createContext<TrayKeyboardState | null>(null);
+  const TriggerContext = createContext<TrayTriggerRegistry | null>(null);
 
   function useTray(): TrayNavigation<P> {
     const tray = useContext(Context);
@@ -144,12 +160,77 @@ export function createTray<P extends TrayParamList>() {
     throw new Error('Tray.Screen must be declared inside its Tray.Stack.');
   }
 
+  function Trigger({
+    id = DEFAULT_TRIGGER_ID,
+    style,
+    borderRadius,
+    backgroundColor,
+    children,
+  }: TrayTriggerProps) {
+    const triggers = useContext(TriggerContext);
+    if (!triggers)
+      throw new Error('Tray.Trigger must be used inside its Tray.Provider.');
+    const viewRef = useRef<React.ComponentRef<typeof View> | null>(null);
+    const latest = useRef({
+      id,
+      style,
+      borderRadius,
+      backgroundColor,
+      children,
+    });
+    latest.current = { id, style, borderRadius, backgroundColor, children };
+    useLayoutEffect(() => {
+      return triggers.register(id, {
+        capture: () => {
+          const rect = measureTriggerNode(
+            viewRef.current as unknown as {
+              getBoundingClientRect?: () => DOMRect;
+            } | null
+          );
+          if (!rect) return null;
+          const current = latest.current;
+          const appearance = resolveTriggerAppearance(
+            current.style,
+            current.children,
+            current.borderRadius,
+            current.backgroundColor
+          );
+          return {
+            id: current.id,
+            rect,
+            borderRadius: appearance.borderRadius,
+            backgroundColor: appearance.backgroundColor,
+            content: current.children,
+          };
+        },
+      });
+    }, [triggers, id]);
+    const hidden = useSyncExternalStore(
+      triggers.subscribeHidden,
+      () => triggers.getHiddenId() === id,
+      () => false
+    );
+    return (
+      <View
+        ref={viewRef}
+        collapsable={false}
+        style={[style, hidden && styles.hiddenTrigger]}
+        pointerEvents={hidden ? 'none' : undefined}
+        accessibilityElementsHidden={hidden}
+        importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
+      >
+        {children}
+      </View>
+    );
+  }
+
   function Provider({ children }: TrayProviderProps) {
     const declaration = readTrayDeclaration<P>(children, Stack, Screen);
     const diagnostics = useContext(TrayDiagnosticsContext);
     const [store] = useState(() =>
       createTrayStateStore<P>(diagnostics?.dispatch)
     );
+    const [triggers] = useState(createTrayTriggerRegistry);
     useLayoutEffect(() => {
       store.setObserver(diagnostics?.dispatch);
       return () => store.setObserver(undefined);
@@ -199,8 +280,24 @@ export function createTray<P extends TrayParamList>() {
             'Tray shared transitions require a non-empty groupId.'
           );
       };
+      const present = (
+        name: string,
+        params?: unknown,
+        options?: TrayPresentOptions
+      ) => {
+        validate(name);
+        Keyboard.dismiss();
+        dispatch({
+          type: 'present',
+          name,
+          params,
+          ...(options?.trigger !== undefined
+            ? { trigger: options.trigger }
+            : {}),
+        });
+      };
       const destination =
-        (type: 'present' | 'push' | 'replace', sourceRouteKey?: string) =>
+        (type: 'push' | 'replace', sourceRouteKey?: string) =>
         (name: string, params?: unknown, options?: TrayNavigationOptions) => {
           validate(name, options);
           if (type !== 'push') Keyboard.dismiss();
@@ -214,7 +311,7 @@ export function createTray<P extends TrayParamList>() {
           if (type === 'push' && accepted) Keyboard.dismiss();
         };
       const actions: TrayNavigation<P> = {
-        present: destination('present'),
+        present: present as TrayNavigation<P>['present'],
         push: destination('push'),
         replace: destination('replace'),
         back: () => {
@@ -239,6 +336,26 @@ export function createTray<P extends TrayParamList>() {
       };
     }, [dispatch]);
     const isPresented = state.phase !== 'closed';
+    const sessionTrigger = useRef<{
+      session: number;
+      snapshot: TrayTriggerSnapshot | null;
+    }>({ session: 0, snapshot: null });
+    if (isPresented) {
+      if (sessionTrigger.current.session !== state.session) {
+        sessionTrigger.current = {
+          session: state.session,
+          snapshot: triggers.capture(state.trigger),
+        };
+      }
+    } else if (sessionTrigger.current.snapshot !== null) {
+      sessionTrigger.current = { session: state.session, snapshot: null };
+    }
+    const activeTrigger = isPresented ? sessionTrigger.current.snapshot : null;
+
+    useLayoutEffect(() => {
+      if (!isPresented) triggers.setHiddenId(undefined);
+    }, [isPresented, triggers]);
+    useLayoutEffect(() => () => triggers.setHiddenId(undefined), [triggers]);
 
     useEffect(() => {
       // A child effect may have dispatched again before this effect runs.
@@ -277,36 +394,40 @@ export function createTray<P extends TrayParamList>() {
     return (
       <Context.Provider value={tray}>
         <StateContext.Provider value={store}>
-          <ScreenContext.Provider value={undefined}>
-            <View
-              style={styles.app}
-              collapsable={false}
-              accessibilityElementsHidden={isPresented}
-              importantForAccessibility={
-                isPresented ? 'no-hide-descendants' : 'auto'
-              }
-            >
-              {declaration.content}
-            </View>
-            {isPresented && (
-              <NativeOverlay modal>
-                <TrayChoreography key={state.session}>
-                  <TrayHost
-                    key={state.session}
-                    {...declaration.options}
-                    screens={declaration.screens}
-                    state={state}
-                    dispatch={dispatch}
-                    tray={tray}
-                    screenContext={ScreenContext}
-                    keyboardContext={KeyboardContext}
-                    navigationContext={Context}
-                    bindNavigation={bindNavigation}
-                  />
-                </TrayChoreography>
-              </NativeOverlay>
-            )}
-          </ScreenContext.Provider>
+          <TriggerContext.Provider value={triggers}>
+            <ScreenContext.Provider value={undefined}>
+              <View
+                style={styles.app}
+                collapsable={false}
+                accessibilityElementsHidden={isPresented}
+                importantForAccessibility={
+                  isPresented ? 'no-hide-descendants' : 'auto'
+                }
+              >
+                {declaration.content}
+              </View>
+              {isPresented && (
+                <NativeOverlay modal>
+                  <TrayChoreography key={state.session}>
+                    <TrayHost
+                      key={state.session}
+                      {...declaration.options}
+                      screens={declaration.screens}
+                      state={state}
+                      dispatch={dispatch}
+                      tray={tray}
+                      trigger={activeTrigger}
+                      triggers={triggers}
+                      screenContext={ScreenContext}
+                      keyboardContext={KeyboardContext}
+                      navigationContext={Context}
+                      bindNavigation={bindNavigation}
+                    />
+                  </TrayChoreography>
+                </NativeOverlay>
+              )}
+            </ScreenContext.Provider>
+          </TriggerContext.Provider>
         </StateContext.Provider>
       </Context.Provider>
     );
@@ -316,6 +437,7 @@ export function createTray<P extends TrayParamList>() {
     Provider,
     Stack,
     Screen,
+    Trigger,
     useTray,
     useTrayState,
     useFocusEffect,
@@ -327,6 +449,8 @@ function TrayHost<P extends TrayParamList>({
   state,
   dispatch,
   tray,
+  trigger,
+  triggers,
   screenContext: ScreenContext,
   keyboardContext: KeyboardContext,
   navigationContext,
@@ -352,6 +476,8 @@ function TrayHost<P extends TrayParamList>({
   state: TrayStackState;
   dispatch: React.Dispatch<TrayAction>;
   tray: TrayNavigation<P>;
+  trigger: TrayTriggerSnapshot | null;
+  triggers: TrayTriggerRegistry;
   screenContext: React.Context<string | undefined>;
   keyboardContext: React.Context<TrayKeyboardState | null>;
   navigationContext: React.Context<TrayNavigation<P> | null>;
@@ -470,7 +596,126 @@ function TrayHost<P extends TrayParamList>({
   const contentHeight = useSharedValue(-1);
   const [hasMeasured, setHasMeasured] = useState(false);
   const measuredHeight = useRef(-1);
-  const intrinsic = hasMeasured && !state.transition && !fullScreen;
+  const hasTrigger = trigger !== null;
+  const morphEnabled = hasTrigger && !reducedMotion;
+  const isProgrammaticClosing =
+    state.phase === 'closing' && state.closeSource !== 'drag';
+  const [morphSettled, setMorphSettled] = useState(!morphEnabled);
+  const isMorphing =
+    morphEnabled &&
+    hasMeasured &&
+    (state.phase === 'opening' || isProgrammaticClosing || !morphSettled);
+  const measuringTrigger = morphEnabled && !hasMeasured;
+  const morphProgress = useSharedValue(morphEnabled ? 0 : 1);
+  const sheetDragIndex = useSharedValue(1);
+  const triggerX = useSharedValue(trigger?.rect.x ?? 0);
+  const triggerY = useSharedValue(trigger?.rect.y ?? 0);
+  const triggerWidth = useSharedValue(trigger?.rect.width ?? 0);
+  const triggerHeight = useSharedValue(trigger?.rect.height ?? 0);
+  const morphOpened = useRef(!morphEnabled);
+  const morphClosed = useRef(false);
+  const triggerBg = trigger?.backgroundColor;
+  const canInterpolateTriggerBg =
+    typeof triggerBg === 'string' &&
+    typeof backgroundColor === 'string' &&
+    triggerBg !== backgroundColor;
+  const triggerRadius = trigger?.borderRadius ?? 0;
+  const handleMorphOpenEnd = useCallback(
+    (session: number) => {
+      setMorphSettled(true);
+      dispatch({ type: 'settled', session, index: 1 });
+    },
+    [dispatch]
+  );
+  const handleMorphCloseEnd = useCallback(
+    (session: number) => {
+      dispatch({ type: 'settled', session, index: 0 });
+    },
+    [dispatch]
+  );
+  useLayoutEffect(() => {
+    if (!hasTrigger) return;
+    const hide =
+      (!morphEnabled || hasMeasured) &&
+      !(state.phase === 'closing' && state.closeSource === 'drag');
+    triggers.setHiddenId(hide ? trigger.id : undefined);
+  }, [
+    hasTrigger,
+    morphEnabled,
+    hasMeasured,
+    state.phase,
+    state.closeSource,
+    trigger,
+    triggers,
+  ]);
+  useLayoutEffect(() => {
+    if (
+      !morphEnabled ||
+      !hasMeasured ||
+      state.phase !== 'opening' ||
+      morphOpened.current
+    )
+      return;
+    morphOpened.current = true;
+    sheetDragIndex.value = 1;
+    morphProgress.value = animateTrayValue(1, animation, (finished) => {
+      'worklet';
+      if (finished) scheduleOnRN(handleMorphOpenEnd, state.session);
+    });
+  }, [
+    morphEnabled,
+    hasMeasured,
+    state.phase,
+    state.session,
+    animation,
+    morphProgress,
+    sheetDragIndex,
+    handleMorphOpenEnd,
+  ]);
+  useLayoutEffect(() => {
+    if (!morphEnabled || !isProgrammaticClosing || morphClosed.current) return;
+    if (!hasMeasured) {
+      morphClosed.current = true;
+      dispatch({ type: 'settled', session: state.session, index: 0 });
+      return;
+    }
+    morphClosed.current = true;
+    const fresh = triggers.capture(trigger.id);
+    if (fresh) {
+      triggerX.value = fresh.rect.x;
+      triggerY.value = fresh.rect.y;
+      triggerWidth.value = fresh.rect.width;
+      triggerHeight.value = fresh.rect.height;
+    }
+    morphProgress.value = animateTrayValue(0, animation, (finished) => {
+      'worklet';
+      if (finished) scheduleOnRN(handleMorphCloseEnd, state.session);
+    });
+  }, [
+    morphEnabled,
+    isProgrammaticClosing,
+    hasMeasured,
+    state.session,
+    animation,
+    morphProgress,
+    handleMorphCloseEnd,
+    dispatch,
+    triggers,
+    trigger,
+    triggerX,
+    triggerY,
+    triggerWidth,
+    triggerHeight,
+  ]);
+  const handlePositionChange = useEvent<{ position: number; index: number }>(
+    (event) => {
+      'worklet';
+      sheetDragIndex.value = Math.max(0, Math.min(1, event.index));
+    },
+    ['onPositionChange']
+  );
+  const intrinsic =
+    hasMeasured && !state.transition && !fullScreen && !isMorphing;
   const destinationHeight = fullScreen
     ? height
     : (pageHeights.current.get(active.key) ?? -headerHeight - paddingBottom) +
@@ -642,15 +887,124 @@ function TrayHost<P extends TrayParamList>({
   const compactSpace = useDerivedValue(
     () => viewportSpace.value - keyboardGap * keyboardProgress.value - 6
   );
+  const morphBackdropStyle = useAnimatedStyle(() => {
+    if (!hasTrigger) return { opacity: 0 };
+    if (measuringTrigger) return { opacity: 0 };
+    const value = isMorphing
+      ? Math.max(0, Math.min(1, morphProgress.value))
+      : Math.max(0, Math.min(1, sheetDragIndex.value));
+    return { opacity: value };
+  });
+  const morphSlotStyle = useAnimatedStyle(() => {
+    if (!hasTrigger || !isMorphing) {
+      return { width, height: 'auto' };
+    }
+    const expanded = Math.max(0, Math.min(1, visualExpansion.value));
+    const liveGap =
+      floatingBottomInset * (1 - keyboardProgress.value) +
+      keyboardGap * keyboardProgress.value;
+    const settledHeight = Math.max(headerHeight, cardHeight.value);
+    return {
+      width,
+      height: settledHeight + liveGap * (1 - expanded),
+    };
+  });
+  const morphTrayContentStyle = useAnimatedStyle(() => {
+    if (!hasTrigger || !isMorphing) {
+      return {
+        width: '100%',
+        opacity: 1,
+        transform: [{ scale: 1 }],
+      };
+    }
+    const expanded = Math.max(0, Math.min(1, visualExpansion.value));
+    const settledMargin = margin * (1 - expanded);
+    const settledWidth = width - 2 * settledMargin;
+    const settledHeight = Math.max(headerHeight, cardHeight.value);
+    const scale = interpolate(
+      morphProgress.value,
+      [0.25, 1],
+      [0.96, 1],
+      'clamp'
+    );
+    return {
+      width: settledWidth,
+      height: settledHeight,
+      alignSelf: 'center',
+      opacity: interpolate(morphProgress.value, [0.3, 0.85], [0, 1], 'clamp'),
+      transform: [{ scale }],
+    };
+  });
+  const triggerPreviewStyle = useAnimatedStyle(() => ({
+    width: triggerWidth.value,
+    height: triggerHeight.value,
+    opacity: interpolate(morphProgress.value, [0, 0.25], [1, 0], 'clamp'),
+  }));
   const cardGeometry = useAnimatedStyle(() => {
     const expanded = Math.max(0, Math.min(1, visualExpansion.value));
     const liveGap =
       floatingBottomInset * (1 - keyboardProgress.value) +
       keyboardGap * keyboardProgress.value;
+    if (hasTrigger && isMorphing) {
+      const m = morphProgress.value;
+      const clamped = Math.max(0, Math.min(1, m));
+      const settledMargin = margin * (1 - expanded);
+      const settledGap = liveGap * (1 - expanded);
+      const toX = settledMargin;
+      const toBottom = settledGap;
+      const toW = width - 2 * settledMargin;
+      const toH = Math.max(headerHeight, cardHeight.value);
+      const fromX = triggerX.value;
+      const fromBottom =
+        height - keyboardHeight.value - (triggerY.value + triggerHeight.value);
+      const fromW = triggerWidth.value;
+      const fromH = triggerHeight.value;
+      const toRadiusTop = 30 * (1 - expanded);
+      const toRadiusBottom = appearance === 'sheet' ? 0 : 30 * (1 - expanded);
+      return {
+        position: 'absolute',
+        left: fromX + (toX - fromX) * m,
+        bottom: fromBottom + (toBottom - fromBottom) * m,
+        width: Math.max(1, fromW + (toW - fromW) * m),
+        height: Math.max(1, fromH + (toH - fromH) * m),
+        marginHorizontal: 0,
+        marginBottom: 0,
+        opacity: 1,
+        borderRadius: Math.max(
+          0,
+          triggerRadius + (toRadiusTop - triggerRadius) * m
+        ),
+        borderBottomLeftRadius: Math.max(
+          0,
+          triggerRadius + (toRadiusBottom - triggerRadius) * m
+        ),
+        borderBottomRightRadius: Math.max(
+          0,
+          triggerRadius + (toRadiusBottom - triggerRadius) * m
+        ),
+        backgroundColor: canInterpolateTriggerBg
+          ? interpolateColor(
+              clamped,
+              [0, 1],
+              [triggerBg as string, backgroundColor as string]
+            )
+          : backgroundColor,
+      };
+    }
     return {
       // A settled compact page owns its height through Yoga. Reflecting its
       // animated layout through onLayout and another spring clips the growing
       // content while the card trails behind (especially on keyboard close).
+      ...(hasTrigger
+        ? {
+            position: 'relative' as const,
+            left: 0,
+            bottom: 0,
+            width: width - 2 * margin * (1 - expanded),
+            opacity: measuringTrigger ? 0 : 1,
+            backgroundColor,
+          }
+        : {}),
       height: intrinsic || cardHeight.value < 0 ? 'auto' : cardHeight.value,
       marginHorizontal: margin * (1 - expanded),
       marginBottom: liveGap * (1 - expanded),
@@ -704,6 +1058,270 @@ function TrayHost<P extends TrayParamList>({
     }
   }, [state.entries, state.transition, origins, screenId]);
 
+  const sheetDetents: NonNullable<BottomSheetProps['detents']> = dismissDisabled
+    ? [{ value: 0, programmatic: true }, 'content']
+    : [...DETENTS];
+  const sheetIndex = hasTrigger
+    ? morphEnabled
+      ? state.phase === 'closing' && state.closeSource === 'drag'
+        ? 0
+        : 1
+      : state.phase === 'closing'
+        ? 0
+        : 1
+    : state.phase === 'closing'
+      ? 0
+      : 1;
+  const handleSheetIndexChange = (index: number) => {
+    if (isBlockedSnap(index)) {
+      nativeSheet.reopen();
+      return;
+    }
+    Keyboard.dismiss();
+    dispatch({ type: 'snapped', session: state.session, index });
+  };
+  const handleSheetSettle = (index: number) => {
+    if (isBlockedSnap(index)) {
+      nativeSheet.reopen();
+      return;
+    }
+    dispatch({ type: 'settled', session: state.session, index });
+  };
+
+  const cardInner = (
+    <>
+      {DiagnosticObserver && (
+        <DiagnosticObserver state={state} progress={timeline} />
+      )}
+      <Animated.View
+        style={[styles.headers, { backgroundColor }, contentPosition]}
+      >
+        {headerEntries.map((entry) => {
+          const isActive = entry.key === active.key;
+          const entryRenderHeader =
+            screens[entry.name]?.renderHeader ?? stackRenderHeader;
+          const handleReserved = handleReservedFor(entry);
+          const entryTitle = screens[entry.name]?.title ?? entry.name;
+          const entryCanGoBack = isActive
+            ? state.entries.length > 1
+            : previousCanGoBack;
+          const changingTitle =
+            !crossfadeHeaders && previousTitle !== entryTitle;
+          const expanded = screens[entry.name]?.presentation === 'fullScreen';
+          return (
+            <TrayHeaderLayer
+              key={entryRenderHeader ? entry.key : 'default'}
+              active={isActive}
+              width={width - (expanded ? 0 : 2 * margin)}
+              progress={timeline}
+              session={state.session}
+              transitionId={crossfadeHeaders ? transitionId : undefined}
+            >
+              {handleReserved && (
+                <View
+                  pointerEvents="none"
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  style={[
+                    styles.handle,
+                    dismissDisabled && styles.hiddenHandle,
+                  ]}
+                />
+              )}
+              {entryRenderHeader ? (
+                <TrayCustomHeader
+                  active={isActive}
+                  key={entry.key}
+                  onHeight={(next) => {
+                    headerHeights.current.set(entry.key, next);
+                    setHeaderLayout((current) =>
+                      current.key === entry.key && current.height === next
+                        ? current
+                        : {
+                            key: entry.key,
+                            custom: true,
+                            height: next,
+                          }
+                    );
+                  }}
+                >
+                  <MemoTrayHeaderContent
+                    screenContext={ScreenContext}
+                    navigationContext={navigationContext}
+                    bindNavigation={bindNavigation}
+                    renderHeader={entryRenderHeader}
+                    route={entry as TrayRoute<P, keyof P & string>}
+                    title={entryTitle}
+                    canGoBack={entryCanGoBack}
+                    dismissDisabled={dismissDisabled}
+                    color={textColor}
+                  />
+                </TrayCustomHeader>
+              ) : (
+                <Animated.View style={[styles.header, headerGeometry]}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Back in tray"
+                    disabled={!entryCanGoBack}
+                    accessibilityElementsHidden={!entryCanGoBack}
+                    importantForAccessibility={
+                      entryCanGoBack ? 'auto' : 'no-hide-descendants'
+                    }
+                    onPress={tray.back}
+                    style={styles.headerButton}
+                  >
+                    <Animated.View
+                      pointerEvents="none"
+                      accessibilityElementsHidden
+                      importantForAccessibility="no-hide-descendants"
+                      style={
+                        crossfadeHeaders
+                          ? { opacity: Number(entryCanGoBack) }
+                          : backVisibility
+                      }
+                    >
+                      <Text style={[styles.back, { color: textColor }]}>‹</Text>
+                    </Animated.View>
+                  </Pressable>
+                  <View style={styles.titles}>
+                    {changingTitle && previous && (
+                      <TrayTitle
+                        key={previous.key}
+                        active={false}
+                        color={textColor}
+                        progress={timeline}
+                        transitionId={transitionId}
+                        motionId={
+                          sharedEnabled ? sharedMotionId : progressTransitionId
+                        }
+                      >
+                        {previousTitle}
+                      </TrayTitle>
+                    )}
+                    <TrayTitle
+                      key={entry.key}
+                      active
+                      color={textColor}
+                      progress={timeline}
+                      transitionId={changingTitle ? transitionId : undefined}
+                      motionId={
+                        sharedEnabled ? sharedMotionId : progressTransitionId
+                      }
+                    >
+                      {entryTitle}
+                    </TrayTitle>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Close tray"
+                    disabled={dismissDisabled}
+                    accessibilityState={{ disabled: dismissDisabled }}
+                    onPress={tray.dismiss}
+                    style={[
+                      styles.headerButton,
+                      dismissDisabled && styles.disabledButton,
+                    ]}
+                  >
+                    <View
+                      pointerEvents="none"
+                      accessibilityElementsHidden
+                      importantForAccessibility="no-hide-descendants"
+                    >
+                      <Text style={[styles.close, { color: textColor }]}>
+                        ×
+                      </Text>
+                    </View>
+                  </Pressable>
+                </Animated.View>
+              )}
+            </TrayHeaderLayer>
+          );
+        })}
+      </Animated.View>
+      {entries.map((entry) => {
+        const entryFullScreen =
+          screens[entry.name]?.presentation === 'fullScreen';
+        const entryHeaderHeight = headerHeightFor(entry);
+        const Component = screens[entry.name]?.component as
+          | React.ComponentType<TrayScreenProps<P>>
+          | undefined;
+        if (!Component) return null;
+        return (
+          <TrayPage
+            key={entry.key}
+            screenId={screenId(entry.key)}
+            shared={sharedEnabled}
+            sharedStarted={sharedStarted}
+            sharedMotionId={sharedMotionId}
+            direction={state.transition?.direction ?? 1}
+            slide={slide}
+            onPageLayout={(pageHeight) => {
+              origins.set(screenId(entry.key), {
+                x: entryFullScreen ? 0 : margin,
+                y: entryFullScreen
+                  ? topInset + entryHeaderHeight
+                  : availableHeight - compactBottomInset - pageHeight,
+              });
+              if (pageHeights.current.get(entry.key) !== pageHeight) {
+                pageHeights.current.set(entry.key, pageHeight);
+                setLayoutVersion((version) => version + 1);
+              }
+            }}
+            active={entry.key === active.key}
+            from={state.transition?.from === entry.key}
+            transitioning={!!state.transition}
+            progress={sharedEnabled ? sharedProgress : progress}
+            progressTransitionId={progressTransitionId}
+            animation={animation}
+            session={state.session}
+            transitionId={state.transition?.id}
+            onComplete={complete}
+            maxHeight={maxHeightFor(entryFullScreen, entryHeaderHeight)}
+            fullScreen={entryFullScreen}
+            intrinsic={intrinsic && entry.key === active.key}
+            viewportSpace={viewportSpace}
+            compactSpace={compactSpace}
+            headerHeight={entryHeaderHeight}
+            anchor={screens[entry.name]?.anchor ?? anchor}
+            contentTop={contentTop}
+            contentBottom={contentBottom}
+            width={width - (entryFullScreen ? 0 : 2 * margin)}
+          >
+            <MemoTrayContent
+              screenContext={ScreenContext}
+              navigationContext={navigationContext}
+              bindNavigation={bindNavigation}
+              component={Component}
+              route={entry as TrayRoute<P>}
+            />
+          </TrayPage>
+        );
+      })}
+    </>
+  );
+
+  const sheetCard = hasTrigger ? (
+    <Animated.View pointerEvents="box-none" style={morphSlotStyle}>
+      <Animated.View style={[styles.card, cardGeometry]}>
+        <Animated.View style={morphTrayContentStyle}>{cardInner}</Animated.View>
+        {isMorphing && trigger.content != null && (
+          <Animated.View
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            style={[styles.triggerPreview, triggerPreviewStyle]}
+          >
+            {trigger.content}
+          </Animated.View>
+        )}
+      </Animated.View>
+    </Animated.View>
+  ) : (
+    <Animated.View style={[styles.card, { backgroundColor }, cardGeometry]}>
+      {cardInner}
+    </Animated.View>
+  );
+
   return (
     <KeyboardContext.Provider value={keyboardState}>
       <View
@@ -714,6 +1332,18 @@ function TrayHost<P extends TrayParamList>({
           if (canGoBack || !dismissDisabled) tray.back();
         }}
       >
+        {hasTrigger && (
+          <Animated.View
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            style={[
+              styles.fill,
+              { backgroundColor: backdropColor },
+              morphBackdropStyle,
+            ]}
+          />
+        )}
         <Pressable
           style={styles.fill}
           accessibilityRole="button"
@@ -722,262 +1352,42 @@ function TrayHost<P extends TrayParamList>({
           accessibilityState={{ disabled: dismissDisabled }}
           onPress={tray.dismiss}
         />
-        <BottomSheetProvider>
-          <ModalBottomSheet
-            detents={
-              dismissDisabled
-                ? [{ value: 0, programmatic: true }, 'content']
-                : [...DETENTS]
-            }
-            index={state.phase === 'closing' ? 0 : 1}
+        {hasTrigger ? (
+          <BottomSheet
+            detents={sheetDetents}
+            index={sheetIndex}
             style={sheetPosition as ViewStyle}
             wrapNativeView={nativeSheet.wrapNativeView}
             extendUnderStatusBar
-            animateIn={!reducedMotion}
+            animateIn={false}
             animateContentHeight={false}
-            scrimColor={backdropColor}
-            scrimOpacities={[0, 1]}
-            onIndexChange={(index) => {
-              if (isBlockedSnap(index)) {
-                nativeSheet.reopen();
-                return;
-              }
-              Keyboard.dismiss();
-              dispatch({ type: 'snapped', session: state.session, index });
-            }}
-            onSettle={(index) => {
-              if (isBlockedSnap(index)) {
-                nativeSheet.reopen();
-                return;
-              }
-              dispatch({ type: 'settled', session: state.session, index });
-            }}
+            onIndexChange={handleSheetIndexChange}
+            onSettle={handleSheetSettle}
+            onPositionChange={
+              handlePositionChange as unknown as BottomSheetProps['onPositionChange']
+            }
           >
-            <Animated.View
-              style={[styles.card, { backgroundColor }, cardGeometry]}
+            {sheetCard}
+          </BottomSheet>
+        ) : (
+          <BottomSheetProvider>
+            <ModalBottomSheet
+              detents={sheetDetents}
+              index={sheetIndex}
+              style={sheetPosition as ViewStyle}
+              wrapNativeView={nativeSheet.wrapNativeView}
+              extendUnderStatusBar
+              animateIn={!reducedMotion}
+              animateContentHeight={false}
+              scrimColor={backdropColor}
+              scrimOpacities={[0, 1]}
+              onIndexChange={handleSheetIndexChange}
+              onSettle={handleSheetSettle}
             >
-              {DiagnosticObserver && (
-                <DiagnosticObserver state={state} progress={timeline} />
-              )}
-              <Animated.View
-                style={[styles.headers, { backgroundColor }, contentPosition]}
-              >
-                {headerEntries.map((entry) => {
-                  const isActive = entry.key === active.key;
-                  const entryRenderHeader =
-                    screens[entry.name]?.renderHeader ?? stackRenderHeader;
-                  const handleReserved = handleReservedFor(entry);
-                  const entryTitle = screens[entry.name]?.title ?? entry.name;
-                  const entryCanGoBack = isActive
-                    ? state.entries.length > 1
-                    : previousCanGoBack;
-                  const changingTitle =
-                    !crossfadeHeaders && previousTitle !== entryTitle;
-                  const expanded =
-                    screens[entry.name]?.presentation === 'fullScreen';
-                  return (
-                    <TrayHeaderLayer
-                      key={entryRenderHeader ? entry.key : 'default'}
-                      active={isActive}
-                      width={width - (expanded ? 0 : 2 * margin)}
-                      progress={timeline}
-                      session={state.session}
-                      transitionId={crossfadeHeaders ? transitionId : undefined}
-                    >
-                      {handleReserved && (
-                        <View
-                          pointerEvents="none"
-                          accessibilityElementsHidden
-                          importantForAccessibility="no-hide-descendants"
-                          style={[
-                            styles.handle,
-                            dismissDisabled && styles.hiddenHandle,
-                          ]}
-                        />
-                      )}
-                      {entryRenderHeader ? (
-                        <TrayCustomHeader
-                          active={isActive}
-                          key={entry.key}
-                          onHeight={(next) => {
-                            headerHeights.current.set(entry.key, next);
-                            setHeaderLayout((current) =>
-                              current.key === entry.key &&
-                              current.height === next
-                                ? current
-                                : {
-                                    key: entry.key,
-                                    custom: true,
-                                    height: next,
-                                  }
-                            );
-                          }}
-                        >
-                          <MemoTrayHeaderContent
-                            screenContext={ScreenContext}
-                            navigationContext={navigationContext}
-                            bindNavigation={bindNavigation}
-                            renderHeader={entryRenderHeader}
-                            route={entry as TrayRoute<P, keyof P & string>}
-                            title={entryTitle}
-                            canGoBack={entryCanGoBack}
-                            dismissDisabled={dismissDisabled}
-                            color={textColor}
-                          />
-                        </TrayCustomHeader>
-                      ) : (
-                        <Animated.View style={[styles.header, headerGeometry]}>
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel="Back in tray"
-                            disabled={!entryCanGoBack}
-                            accessibilityElementsHidden={!entryCanGoBack}
-                            importantForAccessibility={
-                              entryCanGoBack ? 'auto' : 'no-hide-descendants'
-                            }
-                            onPress={tray.back}
-                            style={styles.headerButton}
-                          >
-                            <Animated.View
-                              pointerEvents="none"
-                              accessibilityElementsHidden
-                              importantForAccessibility="no-hide-descendants"
-                              style={
-                                crossfadeHeaders
-                                  ? { opacity: Number(entryCanGoBack) }
-                                  : backVisibility
-                              }
-                            >
-                              <Text style={[styles.back, { color: textColor }]}>
-                                ‹
-                              </Text>
-                            </Animated.View>
-                          </Pressable>
-                          <View style={styles.titles}>
-                            {changingTitle && previous && (
-                              <TrayTitle
-                                key={previous.key}
-                                active={false}
-                                color={textColor}
-                                progress={timeline}
-                                transitionId={transitionId}
-                                motionId={
-                                  sharedEnabled
-                                    ? sharedMotionId
-                                    : progressTransitionId
-                                }
-                              >
-                                {previousTitle}
-                              </TrayTitle>
-                            )}
-                            <TrayTitle
-                              key={entry.key}
-                              active
-                              color={textColor}
-                              progress={timeline}
-                              transitionId={
-                                changingTitle ? transitionId : undefined
-                              }
-                              motionId={
-                                sharedEnabled
-                                  ? sharedMotionId
-                                  : progressTransitionId
-                              }
-                            >
-                              {entryTitle}
-                            </TrayTitle>
-                          </View>
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel="Close tray"
-                            disabled={dismissDisabled}
-                            accessibilityState={{ disabled: dismissDisabled }}
-                            onPress={tray.dismiss}
-                            style={[
-                              styles.headerButton,
-                              dismissDisabled && styles.disabledButton,
-                            ]}
-                          >
-                            <View
-                              pointerEvents="none"
-                              accessibilityElementsHidden
-                              importantForAccessibility="no-hide-descendants"
-                            >
-                              <Text
-                                style={[styles.close, { color: textColor }]}
-                              >
-                                ×
-                              </Text>
-                            </View>
-                          </Pressable>
-                        </Animated.View>
-                      )}
-                    </TrayHeaderLayer>
-                  );
-                })}
-              </Animated.View>
-              {entries.map((entry) => {
-                const entryFullScreen =
-                  screens[entry.name]?.presentation === 'fullScreen';
-                const entryHeaderHeight = headerHeightFor(entry);
-                const Component = screens[entry.name]?.component as
-                  | React.ComponentType<TrayScreenProps<P>>
-                  | undefined;
-                if (!Component) return null;
-                return (
-                  <TrayPage
-                    key={entry.key}
-                    screenId={screenId(entry.key)}
-                    shared={sharedEnabled}
-                    sharedStarted={sharedStarted}
-                    sharedMotionId={sharedMotionId}
-                    direction={state.transition?.direction ?? 1}
-                    slide={slide}
-                    onPageLayout={(pageHeight) => {
-                      origins.set(screenId(entry.key), {
-                        x: entryFullScreen ? 0 : margin,
-                        y: entryFullScreen
-                          ? topInset + entryHeaderHeight
-                          : availableHeight - compactBottomInset - pageHeight,
-                      });
-                      if (pageHeights.current.get(entry.key) !== pageHeight) {
-                        pageHeights.current.set(entry.key, pageHeight);
-                        setLayoutVersion((version) => version + 1);
-                      }
-                    }}
-                    active={entry.key === active.key}
-                    from={state.transition?.from === entry.key}
-                    transitioning={!!state.transition}
-                    progress={sharedEnabled ? sharedProgress : progress}
-                    progressTransitionId={progressTransitionId}
-                    animation={animation}
-                    session={state.session}
-                    transitionId={state.transition?.id}
-                    onComplete={complete}
-                    maxHeight={maxHeightFor(entryFullScreen, entryHeaderHeight)}
-                    fullScreen={entryFullScreen}
-                    intrinsic={intrinsic && entry.key === active.key}
-                    viewportSpace={viewportSpace}
-                    compactSpace={compactSpace}
-                    headerHeight={entryHeaderHeight}
-                    anchor={screens[entry.name]?.anchor ?? anchor}
-                    contentTop={contentTop}
-                    contentBottom={contentBottom}
-                    width={width - (entryFullScreen ? 0 : 2 * margin)}
-                  >
-                    <MemoTrayContent
-                      screenContext={ScreenContext}
-                      navigationContext={navigationContext}
-                      bindNavigation={bindNavigation}
-                      component={Component}
-                      route={entry as TrayRoute<P>}
-                    />
-                  </TrayPage>
-                );
-              })}
-            </Animated.View>
-          </ModalBottomSheet>
-        </BottomSheetProvider>
+              {sheetCard}
+            </ModalBottomSheet>
+          </BottomSheetProvider>
+        )}
         {/* Keep the full-screen surface behind translucent keyboards without
           adding the covered area to the sheet's content detent. */}
         <Animated.View
@@ -1388,6 +1798,12 @@ const styles = StyleSheet.create({
   app: { flex: 1 },
   fill: { ...StyleSheet.absoluteFill },
   card: { overflow: 'hidden' },
+  hiddenTrigger: { opacity: 0 },
+  triggerPreview: {
+    position: 'absolute',
+    bottom: 0,
+    alignSelf: 'center',
+  },
   centered: { alignSelf: 'center' },
   headers: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
   handle: {
