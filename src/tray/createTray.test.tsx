@@ -4001,6 +4001,27 @@ test('Tray.Trigger morphs open after measuring, hides the trigger while open, an
     expect(StyleSheet.flatten(triggerHost(renderer).props.style)?.opacity).toBe(
       0
     );
+    // Settled morph wrapper resets its explicit morph height so later pushes size to the card.
+    const morphContent = () =>
+      StyleSheet.flatten(
+        sheet(renderer)
+          .findAllByType(Reanimated.default.View)
+          .find(
+            (node) =>
+              StyleSheet.flatten(node.props.style)?.overflow === 'hidden'
+          )!
+          .findAllByType(Reanimated.default.View)[0]!.props.style
+      );
+    expect(morphContent().height).toBe('auto');
+
+    // Pushing a differently-sized screen tracks the card height instead of retaining the initial morph height.
+    act(() => trayRef.push('preview', { label: 'Next' }));
+    layoutPage(renderer, Preview, 180);
+    expect(morphContent().height).toBe(cardStyle(renderer).height);
+    act(() => {
+      for (const finish of mockCompletions.splice(0)) finish(true);
+    });
+    expect(morphContent().height).toBe('auto');
 
     // Programmatic dismiss keeps the sheet at index 1 and reverses the morph to 0.
     act(() => trayRef.dismiss());

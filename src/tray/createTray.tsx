@@ -913,6 +913,7 @@ function TrayHost<P extends TrayParamList>({
     if (!hasTrigger || !isMorphing) {
       return {
         width: '100%',
+        height: intrinsic || cardHeight.value < 0 ? 'auto' : cardHeight.value,
         opacity: 1,
         transform: [{ scale: 1 }],
       };
