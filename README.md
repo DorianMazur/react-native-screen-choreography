@@ -7,7 +7,6 @@ Move real content between React Native screens and resizable trays without losin
 [Documentation](https://screen-choreography.dev) · [Get started](https://screen-choreography.dev/guide/installation.html) · [Examples](https://screen-choreography.dev/examples.html) · [Dynamic trays](docs/guide/dynamic-trays.md)
 
 <p align="center">
-  <a href="docs/media/tray-trigger.mp4"><img src="docs/media/tray-trigger.gif" width="200" alt="The Quick actions button expands into a tray, opens a note editor, and shrinks back into the button" /></a>
   <img src="docs/media/screens.gif" width="620" alt="Gallery, Trips, and Wallet: synchronized shared-element transitions from each overview to its detail screen and back" />
 </p>
 
@@ -31,6 +30,8 @@ Try these flows in either example app.
 - In **Wallet**, change a payment draft from 25 to 250, open the full-screen recipient list, and go Back to see 250 preserved.
 
 <p align="center">
+  <a href="docs/media/tray-trigger.mp4"><img src="docs/media/tray-trigger.gif" width="240" alt="The Quick actions button expands into a tray, opens a note editor, and shrinks back into the button" /></a>
+  &nbsp;
   <a href="docs/media/gallery-tray.mp4"><img src="docs/media/gallery-tray.gif" width="240" alt="Gallery Plus: the shared photo composition moves into plan selection, opens a preview, and returns" /></a>
   &nbsp;
   <a href="docs/media/wallet-tray.mp4"><img src="docs/media/wallet-tray.gif" width="240" alt="Wallet tray: edit 25 to 250, open recipients, and return with 250 preserved" /></a>
