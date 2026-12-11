@@ -7,6 +7,7 @@ Move real content between React Native screens and resizable trays without losin
 [Documentation](https://screen-choreography.dev) · [Get started](https://screen-choreography.dev/guide/installation.html) · [Examples](https://screen-choreography.dev/examples.html) · [Dynamic trays](docs/guide/dynamic-trays.md)
 
 <p align="center">
+  <a href="docs/media/tray-trigger.mp4"><img src="docs/media/tray-trigger.gif" width="200" alt="The Quick actions button expands into a tray, opens a note editor, and shrinks back into the button" /></a>
   <img src="docs/media/screens.gif" width="620" alt="Gallery, Trips, and Wallet: synchronized shared-element transitions from each overview to its detail screen and back" />
 </p>
 
@@ -23,10 +24,11 @@ Use React Navigation or Expo Router for screen transitions. Trays have their own
 
 A tray keeps a flow inside the current screen. Share elements between steps, let the sheet fit each view, and return to a previous step without rebuilding its state.
 
-The example app includes two flows:
+Try these flows in either example app.
 
-- **Gallery Plus:** shared photo and button elements move through plan selection and preview as the tray resizes.
-- **Wallet:** change a payment draft from 25 to 250, open the full-screen recipient list, and go Back with 250 preserved.
+- Tap **Quick actions** to see [`Tray.Trigger`](docs/guide/dynamic-trays.md#morph-a-button-into-a-tray) expand the button into a tray and shrink it back on close.
+- In **Gallery Plus**, watch the shared photos and button move as the tray resizes for plan selection and preview.
+- In **Wallet**, change a payment draft from 25 to 250, open the full-screen recipient list, and go Back to see 250 preserved.
 
 <p align="center">
   <a href="docs/media/gallery-tray.mp4"><img src="docs/media/gallery-tray.gif" width="240" alt="Gallery Plus: the shared photo composition moves into plan selection, opens a preview, and returns" /></a>
@@ -36,7 +38,7 @@ The example app includes two flows:
 
 Trays use the optional `/tray` entry with Software Mansion bottom sheets and Keyboard Controller. Those dependencies are only required when using trays.
 
-[Build your first tray](docs/guide/dynamic-trays.md) · [Tray installation](docs/guide/installation.md#dynamic-trays-without-a-router) · [Gallery source](examples/shared/tray/GalleryPlusTray.tsx) · [Wallet source](examples/shared/tray/TrayDemo.tsx)
+[Build your first tray](docs/guide/dynamic-trays.md) · [Tray installation](docs/guide/installation.md#dynamic-trays-without-a-router) · [Quick actions source](examples/shared/tray/QuickActionTray.tsx) · [Gallery source](examples/shared/tray/GalleryPlusTray.tsx) · [Wallet source](examples/shared/tray/TrayDemo.tsx)
 
 ## Get started
 
