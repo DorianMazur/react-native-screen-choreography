@@ -45,13 +45,15 @@ class ChoreographyBenchmarks(private val scenario: String) {
     check(!instrumentation.context.getSystemService(KeyguardManager::class.java).isDeviceLocked) {
       "Unlock the test device before running performance measurements"
     }
-    device.executeShellCommand("am force-stop $APP_ID")
-    instrumentation.context.startActivity(launchIntent())
     try {
       // Slow local cold boots can opt in without relaxing CI or input checks.
       val startupTimeout = arguments.getString("performanceStartupTimeoutMs", "$TIMEOUT_MS").toLong()
       require(startupTimeout > 0) { "performanceStartupTimeoutMs must be positive" }
-      await("benchmark-ready", startupTimeout)
+      val deadline = SystemClock.uptimeMillis() + startupTimeout
+      recoverLauncherAnr(deadline)
+      device.executeShellCommand("am force-stop $APP_ID")
+      instrumentation.context.startActivity(launchIntent())
+      awaitStartup(deadline)
       repeat(cycles) { cycle ->
         if (scenario.startsWith("tray-")) trayCycle(cycle) else roundTrip()
       }
@@ -173,6 +175,54 @@ class ChoreographyBenchmarks(private val scenario: String) {
     addCategory(Intent.CATEGORY_LAUNCHER)
     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
     putExtra("performanceScenario", scenario)
+  }
+
+  private fun recoverLauncherAnr(deadline: Long) {
+    val root = instrumentation.uiAutomation.rootInActiveWindow ?: return
+    val titles = root.findAccessibilityNodeInfosByViewId("android:id/alertTitle")
+    if (titles.isEmpty()) return
+    val titleNode = titles.singleOrNull() ?: error("Ambiguous startup dialog in ${root.packageName}")
+    val title = titleNode.text?.toString()
+    check(root.packageName == "android" && titleNode.packageName == "android" &&
+      titleNode.windowId == root.windowId && title == "Pixel Launcher isn't responding") {
+      "Unexpected startup dialog in ${root.packageName}: $title"
+    }
+    val recovery = JSONObject().put("dialog", title).put("uptimeMs", SystemClock.uptimeMillis())
+    interactions.put(recovery)
+    // Both nodes must belong to this framework window. A coordinate click could
+    // land on the example if the system removes the dialog between reads.
+    val close = root.findAccessibilityNodeInfosByViewId("android:id/aerr_close").singleOrNull()
+    check(close != null && close.packageName == "android" && close.windowId == root.windowId) {
+      "Pixel Launcher ANR has no framework Close app action"
+    }
+    recovery.put("action", "aerr_close")
+    check(close.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not dismiss $title" }
+    while (SystemClock.uptimeMillis() < deadline) {
+      val active = instrumentation.uiAutomation.rootInActiveWindow
+      if (active == null || active.windowId != root.windowId ||
+        active.findAccessibilityNodeInfosByViewId("android:id/alertTitle").none { it.text?.toString() == title }
+      ) return
+      SystemClock.sleep(50)
+    }
+    error("Pixel Launcher ANR persisted after Close app")
+  }
+
+  private fun awaitStartup(deadline: Long) {
+    interactions.put(JSONObject().put("waitFor", "benchmark-ready").put("uptimeMs", SystemClock.uptimeMillis()))
+    while (SystemClock.uptimeMillis() < deadline) {
+      recoverLauncherAnr(deadline)
+      val root = instrumentation.uiAutomation.rootInActiveWindow
+      if (root?.packageName == APP_ID &&
+        root.findAccessibilityNodeInfosByText("benchmark-ready").any {
+          it.windowId == root.windowId && it.packageName == APP_ID &&
+            it.contentDescription?.toString() == "benchmark-ready" && it.isVisibleToUser
+        }
+      ) return
+      SystemClock.sleep(50)
+    }
+    val root = instrumentation.uiAutomation.rootInActiveWindow
+    check(root?.packageName == APP_ID) { "Benchmark startup blocked by window: ${root?.packageName}" }
+    error("Missing fixture marker: benchmark-ready")
   }
 
   private fun await(label: String, timeoutMs: Long = TIMEOUT_MS) {
