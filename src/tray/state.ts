@@ -1,6 +1,6 @@
-import type { TrayTriggerRegistry } from './trigger';
 import { initialTrayState, trayReducer } from './stack';
 import type { TrayAction, TrayStackState } from './stack';
+import type { TrayTriggerRegistry } from './trigger';
 import type { TrayParamList, TrayRoute, TrayState } from './types';
 
 type TrayLifecycleEvent<P extends TrayParamList> =

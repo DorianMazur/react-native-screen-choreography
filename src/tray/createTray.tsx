@@ -36,7 +36,6 @@ import Animated, {
 import type { SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { NativeOverlay } from '../native/NativeOverlay';
-import { hasFabricLayoutCapture } from '../core/fabricLayout';
 import { ChoreographyActionsContext } from '../core/ChoreographyContext';
 import { ScreenIdContext } from '../core/screenIdContext';
 import { ChoreographyProgressProvider } from '../core/ChoreographyProgressContext';
@@ -47,7 +46,7 @@ import {
 } from './TrayChoreography';
 import { readTrayDeclaration } from './declarations';
 import { useTrayKeyboard } from './useTrayKeyboard';
-import { TrayTriggerSheet, TrayTriggerViewport } from './TrayTriggerSheet';
+import { TrayTriggerSheet } from './TrayTriggerSheet';
 import { useTrayNativeSheet } from './useTrayNativeSheet';
 import { useTrayFocusEffect } from './useTrayFocusEffect';
 import { TrayHeaderLayer } from './TrayHeaderLayer';
@@ -62,7 +61,7 @@ import {
   createTrayTriggerRegistry,
   measureTriggerNode,
   resolveTriggerAppearance,
-  type TrayTriggerRect,
+  type MeasurableTriggerNode,
   type TrayTriggerRegistry,
   type TrayTriggerSnapshot,
 } from './trigger';
@@ -170,51 +169,65 @@ export function createTray<P extends TrayParamList>() {
     if (!triggers)
       throw new Error('Tray.Trigger must be used inside its Tray.Provider.');
     const viewRef = useRef<React.ComponentRef<typeof View> | null>(null);
-    const [token] = useState(() => {
-      // A standalone tray can mount before any ChoreographyProvider. Install
-      // the observer before Fabric commits this launcher, including its first use.
-      hasFabricLayoutCapture();
-      return Symbol(id);
+    const [token] = useState(() => Symbol(id));
+    const triggerOpacity = useSharedValue(1);
+    const latest = useRef({
+      id,
+      style,
+      borderRadius,
+      backgroundColor,
+      children,
     });
-    const appearance = useRef<ReturnType<typeof resolveTriggerAppearance>>({
-      borderRadius: 0,
-    });
+    latest.current = { id, style, borderRadius, backgroundColor, children };
     useLayoutEffect(() => {
-      appearance.current = resolveTriggerAppearance(
-        style,
-        children,
-        borderRadius,
-        backgroundColor
-      );
-    }, [style, children, borderRadius, backgroundColor]);
-    useLayoutEffect(() => {
-      const node = viewRef.current;
       return triggers.register(id, {
         token,
+        opacity: triggerOpacity,
         capture: () => {
-          const rect =
-            node === viewRef.current ? measureTriggerNode(viewRef) : null;
+          const rect = measureTriggerNode(
+            viewRef.current as unknown as MeasurableTriggerNode | null
+          );
           if (!rect) return null;
-          return { id, token, rect, ...appearance.current };
+          const current = latest.current;
+          const appearance = resolveTriggerAppearance(
+            current.style,
+            current.children,
+            current.borderRadius,
+            current.backgroundColor
+          );
+          return {
+            id: current.id,
+            token,
+            rect,
+            borderRadius: appearance.borderRadius,
+            backgroundColor: appearance.backgroundColor,
+            opacity: triggerOpacity,
+          };
         },
       });
-    }, [triggers, id, token]);
+    }, [triggers, id, token, triggerOpacity]);
     const hidden = useSyncExternalStore(
       triggers.subscribeHidden,
       () => triggers.isHidden(token),
       () => false
     );
+    useLayoutEffect(() => {
+      if (!hidden) triggerOpacity.value = 1;
+    }, [hidden, triggerOpacity]);
+    const triggerOpacityStyle = useAnimatedStyle(() => ({
+      opacity: triggerOpacity.value,
+    }));
     return (
-      <View
+      <Animated.View
         ref={viewRef}
         collapsable={false}
-        style={[style, hidden && styles.hiddenTrigger]}
+        style={[style, triggerOpacityStyle]}
         pointerEvents={hidden ? 'none' : undefined}
         accessibilityElementsHidden={hidden}
         importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
       >
         {children}
-      </View>
+      </Animated.View>
     );
   }
 
@@ -330,6 +343,8 @@ export function createTray<P extends TrayParamList>() {
       };
     }, [dispatch]);
     const isPresented = state.phase !== 'closed';
+    const activeTrigger = isPresented ? (state.triggerSnapshot ?? null) : null;
+
     useEffect(() => {
       // A child effect may have dispatched again before this effect runs.
       // Wait for that state to commit before delivering its lifecycle events.
@@ -389,7 +404,7 @@ export function createTray<P extends TrayParamList>() {
                       state={state}
                       dispatch={dispatch}
                       tray={tray}
-                      trigger={state.triggerSnapshot}
+                      trigger={activeTrigger}
                       triggers={triggers}
                       screenContext={ScreenContext}
                       keyboardContext={KeyboardContext}
@@ -418,38 +433,7 @@ export function createTray<P extends TrayParamList>() {
   };
 }
 
-type TrayHostProps<P extends TrayParamList> = Omit<
-  TrayStackProps<P>,
-  'children' | 'animation'
-> & {
-  animation: ResolvedTrayAnimation;
-  screens: TrayScreenMap<P>;
-  state: TrayStackState;
-  dispatch: React.Dispatch<TrayAction>;
-  tray: TrayNavigation<P>;
-  trigger?: TrayTriggerSnapshot;
-  triggers: TrayTriggerRegistry;
-  screenContext: React.Context<string | undefined>;
-  keyboardContext: React.Context<TrayKeyboardState | null>;
-  navigationContext: React.Context<TrayNavigation<P> | null>;
-  bindNavigation: (key: string) => TrayNavigation<P>;
-};
-
-function TrayHost<P extends TrayParamList>(props: TrayHostProps<P>) {
-  const { width, height } = useWindowDimensions();
-  if (props.trigger) {
-    return (
-      <TrayTriggerViewport width={width} height={height}>
-        {(viewport) => <TrayHostContent {...props} viewport={viewport} />}
-      </TrayTriggerViewport>
-    );
-  }
-  return (
-    <TrayHostContent {...props} viewport={{ x: 0, y: 0, width, height }} />
-  );
-}
-
-function TrayHostContent<P extends TrayParamList>({
+function TrayHost<P extends TrayParamList>({
   state,
   dispatch,
   tray,
@@ -474,9 +458,20 @@ function TrayHostContent<P extends TrayParamList>({
   dismissDisabled = false,
   animation,
   fullScreenTransition = 'fade',
-  viewport,
-}: TrayHostProps<P> & { viewport: TrayTriggerRect }) {
-  const { width, height } = viewport;
+}: Omit<TrayStackProps<P>, 'children' | 'animation'> & {
+  animation: ResolvedTrayAnimation;
+  screens: TrayScreenMap<P>;
+  state: TrayStackState;
+  dispatch: React.Dispatch<TrayAction>;
+  tray: TrayNavigation<P>;
+  trigger: TrayTriggerSnapshot | null;
+  triggers: TrayTriggerRegistry;
+  screenContext: React.Context<string | undefined>;
+  keyboardContext: React.Context<TrayKeyboardState | null>;
+  navigationContext: React.Context<TrayNavigation<P> | null>;
+  bindNavigation: (key: string) => TrayNavigation<P>;
+}) {
+  const { height, width } = useWindowDimensions();
   const DiagnosticObserver = useContext(TrayDiagnosticsContext)?.Observer;
   const keyboard = useTrayKeyboard();
   const nativeSheet = useTrayNativeSheet();
@@ -1077,6 +1072,7 @@ function TrayHostContent<P extends TrayParamList>({
       onPress={tray.dismiss}
     />
   );
+
   return (
     <KeyboardContext.Provider value={keyboardState}>
       <View
@@ -1091,7 +1087,8 @@ function TrayHostContent<P extends TrayParamList>({
           <TrayTriggerSheet
             trigger={trigger}
             triggers={triggers}
-            viewport={viewport}
+            windowWidth={width}
+            windowHeight={height}
             phase={state.phase}
             closeSource={state.closeSource}
             session={state.session}
@@ -1101,6 +1098,7 @@ function TrayHostContent<P extends TrayParamList>({
             hasMeasured={hasMeasured}
             intrinsic={intrinsic}
             appearance={appearance}
+            headerHeight={headerHeight}
             cardHeight={cardHeight}
             expansion={visualExpansion}
             margin={margin}
@@ -1545,7 +1543,6 @@ const styles = StyleSheet.create({
   app: { flex: 1 },
   fill: { ...StyleSheet.absoluteFill },
   card: { overflow: 'hidden' },
-  hiddenTrigger: { opacity: 0 },
   centered: { alignSelf: 'center' },
   headers: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
   handle: {
