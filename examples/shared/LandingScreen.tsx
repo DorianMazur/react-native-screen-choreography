@@ -13,6 +13,7 @@ import { SafeAreaView, useExampleNavigation } from './runtime';
 import { theme } from './theme';
 import { TrayDemoLauncher } from './tray/TrayDemo';
 import { GalleryPlusTrayLauncher } from './tray/GalleryPlusTray';
+import { QuickActionTrayButton } from './tray/QuickActionTray';
 
 const demos = [
   {
@@ -106,13 +107,21 @@ export function LandingScreen() {
           <GalleryPlusTrayLauncher />
         </View>
       </ScrollView>
+      <View style={styles.bottomBar} pointerEvents="box-none">
+        <QuickActionTrayButton />
+      </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: theme.bg },
-  scroll: { paddingBottom: 32 },
+  scroll: { paddingBottom: 24 },
+  bottomBar: {
+    paddingTop: 12,
+    paddingBottom: 12,
+    alignItems: 'center',
+  },
   header: { paddingHorizontal: 24, paddingTop: 24, paddingBottom: 32 },
   packagePrefix: {
     fontFamily: theme.numbers,

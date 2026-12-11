@@ -154,6 +154,25 @@ Call `push` directly from the screen's `tray` prop or its own `useTray()` hook. 
 Duplicate pushes made while busy are ignored. `push(A); push(B)` from the same screen accepts A and discards B, and `present(A); push(B)` does not queue B during opening. The incoming screen's first push can wait for its transition to finish. Remove application-owned duplicate-push guards and their reset effects.
 :::
 
+## Morph a button into a tray
+
+Wrap a button inside `Tray.Trigger` to expand that button into the tray card on open and morph the card back into the button on dismissal:
+
+```tsx
+function FloatingNoteButton() {
+  const tray = Tray.useTray();
+  return (
+    <Tray.Trigger style={{ borderRadius: 26, backgroundColor: '#242A26' }}>
+      <Pressable onPress={() => tray.present('note')}>
+        <Text>New note</Text>
+      </Pressable>
+    </Tray.Trigger>
+  );
+}
+```
+
+Pass `id` on `Tray.Trigger` and `{ trigger: 'id' }` to `tray.present` when a screen has multiple triggers, or `{ trigger: false }` to open without morphing. Dragging down still dismisses with the native sheet gesture.
+
 ## Respond to opening and closing
 
 Use lifecycle callbacks on `Tray.Stack` for work tied to the whole tray:

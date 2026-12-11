@@ -89,6 +89,7 @@ if [[ -d "$native_outputs" ]]; then cp -R "$native_outputs" "$output/raw/macrobe
 # Keep per-test logs and stack traces; the final logcat tail can miss an earlier scenario's crash.
 if [[ -d "$native_results" ]]; then cp -R "$native_results" "$output/test-results"; fi
 adb logcat -d -t 2000 > "$output/logcat.txt" || true
+adb logcat -b events -d -t 200 > "$output/events-logcat.txt" || true
 node - "$output/metadata.json" "$status" <<'NODE'
 const fs = require('node:fs');
 const metadata = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));

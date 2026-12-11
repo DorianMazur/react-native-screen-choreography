@@ -1,5 +1,5 @@
 import type { ComponentType, ReactNode } from 'react';
-import type { ColorValue } from 'react-native';
+import type { ColorValue, StyleProp, ViewStyle } from 'react-native';
 import type { SharedValue } from 'react-native-reanimated';
 
 export interface TrayKeyboardState {
@@ -27,6 +27,30 @@ export interface TrayNavigationOptions {
   groupId: string;
 }
 
+export interface TrayPresentOptions {
+  /** Match a named Tray.Trigger, or pass false to open without trigger morphing. */
+  trigger?: string | false;
+}
+
+export interface TrayTriggerProps {
+  /** Trigger identifier matched by tray.present(..., { trigger }). Defaults to 'default'. */
+  id?: string;
+  /** Style applied to the trigger wrapper; borderRadius and backgroundColor are also read for morphing. */
+  style?: StyleProp<ViewStyle>;
+  /** Override the starting and ending corner radius for the morph. Inferred from style when omitted. */
+  borderRadius?: number;
+  /** Override the starting and ending surface color for the morph. Inferred from style when omitted. */
+  backgroundColor?: ColorValue;
+  /** The button or trigger element that morphs into the tray. */
+  children: ReactNode;
+}
+
+type PresentDestination<P extends TrayParamList> = {
+  [K in keyof P & string]: undefined extends P[K]
+    ? [name: K, params?: P[K], options?: TrayPresentOptions]
+    : [name: K, params: P[K], options?: TrayPresentOptions];
+}[keyof P & string];
+
 type PushDestination<P extends TrayParamList> = {
   [K in keyof P & string]: undefined extends P[K]
     ? [name: K, params?: P[K], options?: TrayNavigationOptions]
@@ -35,7 +59,7 @@ type PushDestination<P extends TrayParamList> = {
 
 export interface TrayNavigation<P extends TrayParamList> {
   /** Open a new root. While closing, wait for native dismissal first. */
-  present(...destination: Destination<P>): void;
+  present(...destination: PresentDestination<P>): void;
   /**
    * Push when the tray is open and idle. From the incoming screen/header, the
    * first push during a transition waits for completion. Further pushes,

@@ -8,6 +8,7 @@ export type {
   TrayNavigation,
   TrayNavigationOptions,
   TrayParamList,
+  TrayPresentOptions,
   TrayProviderProps,
   TrayRoute,
   TrayScreenDeclarationProps,
@@ -15,4 +16,5 @@ export type {
   TrayScreenProps,
   TrayStackProps,
   TrayState,
+  TrayTriggerProps,
 } from '../tray/types';

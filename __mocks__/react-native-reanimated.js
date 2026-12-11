@@ -79,6 +79,10 @@ module.exports = {
 
     return outMin + t * (outMax - outMin);
   },
+  interpolateColor: (value, _inputRange, outputRange) => {
+    if (!outputRange.length) return '#000000';
+    return value >= 0.5 ? outputRange[outputRange.length - 1] : outputRange[0];
+  },
   Easing: {
     out: (fn) => fn,
     in: (fn) => fn,

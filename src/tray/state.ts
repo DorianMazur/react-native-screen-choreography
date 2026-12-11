@@ -1,5 +1,6 @@
 import { initialTrayState, trayReducer } from './stack';
 import type { TrayAction, TrayStackState } from './stack';
+import type { TrayTriggerRegistry } from './trigger';
 import type { TrayParamList, TrayRoute, TrayState } from './types';
 
 type TrayLifecycleEvent<P extends TrayParamList> =
@@ -19,7 +20,8 @@ type TrayDispatchObserver = (
 ) => void;
 
 export function createTrayStateStore<P extends TrayParamList>(
-  observe?: TrayDispatchObserver
+  observe?: TrayDispatchObserver,
+  captureTrigger?: TrayTriggerRegistry['capture']
 ) {
   let stack = initialTrayState;
   let lifecycleEvents: TrayLifecycleEvent<P>[] = [];
@@ -55,10 +57,14 @@ export function createTrayStateStore<P extends TrayParamList>(
     },
     dispatch(action: TrayAction) {
       const previous = stack;
-      const next = trayReducer(stack, action);
+      let next = trayReducer(stack, action);
       if (next === stack) {
         if (observe) notifyObserver(action, previous);
         return false;
+      }
+      if (next.session !== previous.session) {
+        const triggerSnapshot = captureTrigger?.(next.trigger);
+        if (triggerSnapshot) next = { ...next, triggerSnapshot };
       }
       // Preserve every accepted event across React batching. A native close
       // can also start a queued presentation in this same state update.

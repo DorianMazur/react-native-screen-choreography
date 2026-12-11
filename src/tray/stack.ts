@@ -1,3 +1,5 @@
+import type { TrayTriggerSnapshot } from './trigger';
+
 export interface TrayEntry {
   key: string;
   name: string;
@@ -7,7 +9,13 @@ export interface TrayEntry {
 }
 export type TrayCommand =
   | {
-      [K in 'present' | 'push' | 'replace']: {
+      type: 'present';
+      name: string;
+      params: unknown;
+      trigger?: string | false;
+    }
+  | {
+      [K in 'push' | 'replace']: {
         type: K;
         name: string;
         params: unknown;
@@ -15,7 +23,7 @@ export type TrayCommand =
         /** Bound internally for pushes originating in a tray screen/header. */
         sourceRouteKey?: string;
       };
-    }['present' | 'push' | 'replace']
+    }['push' | 'replace']
   | { type: 'back' }
   | { type: 'popToRoot' }
   | { type: 'dismiss' };
@@ -24,6 +32,11 @@ export interface TrayStackState {
   session: number;
   revision: number;
   phase: 'closed' | 'opening' | 'open' | 'closing';
+  /** Distinguishes programmatic dismissal from a user drag committed to closed. */
+  closeSource?: 'programmatic' | 'drag';
+  /** Requested trigger option for the current presentation session. */
+  trigger?: string | false;
+  triggerSnapshot?: TrayTriggerSnapshot;
   /** Whether this session has received its first native open settlement. */
   presented: boolean;
   /** Whether native opening or reopening after an interrupted dismissal has settled. */
@@ -129,17 +142,21 @@ export function trayReducer(
         ? {
             ...state,
             phase: 'closing',
+            closeSource: 'drag',
             nativeSettled: false,
             preparation: undefined,
             queue: [],
           }
-        : drain({ ...state, phase: 'open' });
+        : drain({ ...state, phase: 'open', closeSource: undefined });
     }
     if (action.index === 0 && state.phase === 'closing') {
       const next = state.queue.find((command) => command.type === 'present');
       const closed: TrayStackState = {
         ...state,
         phase: 'closed',
+        closeSource: undefined,
+        trigger: undefined,
+        triggerSnapshot: undefined,
         nativeSettled: false,
         entries: [],
         transition: undefined,
@@ -154,6 +171,7 @@ export function trayReducer(
       ? drain({
           ...state,
           phase: 'open',
+          closeSource: undefined,
           presented: true,
           nativeSettled: true,
         })
@@ -165,6 +183,7 @@ export function trayReducer(
       : {
           ...state,
           phase: 'closing',
+          closeSource: state.closeSource ?? 'programmatic',
           nativeSettled: false,
           preparation: undefined,
           queue: [],
@@ -177,6 +196,8 @@ export function trayReducer(
       session: state.session + 1,
       revision,
       phase: 'opening',
+      closeSource: undefined,
+      trigger: action.trigger,
       presented: false,
       nativeSettled: false,
       entries: [

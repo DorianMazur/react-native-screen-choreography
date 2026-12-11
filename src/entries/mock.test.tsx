@@ -46,73 +46,84 @@ jest.mock('react-native-keyboard-controller', () => {
   throw new Error('The choreography mock loaded the keyboard controller');
 });
 
-test('a mocked tray presents declared screens, retains local state on Back, and dismisses', () => {
-  type Routes = { list: undefined; detail: { label: string } };
-  const Tray = createTray<Routes>();
-  const onFocus = jest.fn();
-  const onBlur = jest.fn();
-  const onDismiss = jest.fn();
-  function Launcher() {
-    const tray = Tray.useTray();
-    const depth = Tray.useTrayState((state) => state.depth);
-    return (
-      <Button title={`Open (${depth})`} onPress={() => tray.present('list')} />
-    );
-  }
-  function List() {
-    const tray = Tray.useTray();
-    const [count, setCount] = useState(0);
-    Tray.useFocusEffect(
-      useCallback(() => {
-        onFocus();
-        return onBlur;
-      }, []),
-      { afterTransition: true }
-    );
-    return (
-      <>
-        <Button title={`Count ${count}`} onPress={() => setCount(count + 1)} />
-        <Button
-          title="Show detail"
-          onPress={() =>
-            tray.push('detail', { label: 'Hello' }, { groupId: 'card' })
-          }
-        />
-      </>
-    );
-  }
-  function Detail({ route }: TrayScreenProps<Routes, 'detail'>) {
-    const depth = Tray.useTrayState((state) => state.depth);
-    const { isVisible, height, progress } = Tray.useKeyboard();
-    expect([isVisible, height.get(), progress.value]).toEqual([false, 0, 0]);
-    return <Text>{`${route.params.label} (${depth})`}</Text>;
-  }
-  const result = render(
-    <Tray.Provider>
-      <Launcher />
-      <Tray.Stack onDismiss={onDismiss}>
+test.each(['list', false] as const)(
+  'a mocked tray with trigger %s presents declared screens, retains local state on Back, and dismisses',
+  (trigger) => {
+    type Routes = { list: undefined; detail: { label: string } };
+    const Tray = createTray<Routes>();
+    const onFocus = jest.fn();
+    const onBlur = jest.fn();
+    const onDismiss = jest.fn();
+    function Launcher() {
+      const tray = Tray.useTray();
+      const depth = Tray.useTrayState((state) => state.depth);
+      return (
+        <Tray.Trigger id="list">
+          <Button
+            title={`Open (${depth})`}
+            onPress={() => tray.present('list', undefined, { trigger })}
+          />
+        </Tray.Trigger>
+      );
+    }
+    function List() {
+      const tray = Tray.useTray();
+      const [count, setCount] = useState(0);
+      Tray.useFocusEffect(
+        useCallback(() => {
+          onFocus();
+          return onBlur;
+        }, []),
+        { afterTransition: true }
+      );
+      return (
         <>
-          <Tray.Screen name="list" component={List} />
-          <Tray.Screen name="detail" component={Detail} />
+          <Button
+            title={`Count ${count}`}
+            onPress={() => setCount(count + 1)}
+          />
+          <Button
+            title="Show detail"
+            onPress={() =>
+              tray.push('detail', { label: 'Hello' }, { groupId: 'card' })
+            }
+          />
         </>
-      </Tray.Stack>
-    </Tray.Provider>
-  );
-  expect(result.queryByText('Count 0')).toBeNull();
-  fireEvent.press(result.getByText('Open (0)'));
-  fireEvent.press(result.getByText('Count 0'));
-  fireEvent.press(result.getByText('Show detail'));
-  expect(result.getByText('Hello (2)')).toBeTruthy();
-  expect(result.queryByText('Count 1')).toBeNull();
-  expect(onBlur).toHaveBeenCalledTimes(1);
-  fireEvent.press(result.getByLabelText('Back in tray'));
-  expect(result.getByText('Count 1')).toBeTruthy();
-  expect(onFocus).toHaveBeenCalledTimes(2);
-  fireEvent.press(result.getByLabelText('Close tray'));
-  expect(result.getByText('Open (0)')).toBeTruthy();
-  expect(result.queryByText('Count 1')).toBeNull();
-  expect(onDismiss).toHaveBeenCalledTimes(1);
-});
+      );
+    }
+    function Detail({ route }: TrayScreenProps<Routes, 'detail'>) {
+      const depth = Tray.useTrayState((state) => state.depth);
+      const { isVisible, height, progress } = Tray.useKeyboard();
+      expect([isVisible, height.get(), progress.value]).toEqual([false, 0, 0]);
+      return <Text>{`${route.params.label} (${depth})`}</Text>;
+    }
+    const result = render(
+      <Tray.Provider>
+        <Launcher />
+        <Tray.Stack onDismiss={onDismiss}>
+          <>
+            <Tray.Screen name="list" component={List} />
+            <Tray.Screen name="detail" component={Detail} />
+          </>
+        </Tray.Stack>
+      </Tray.Provider>
+    );
+    expect(result.queryByText('Count 0')).toBeNull();
+    fireEvent.press(result.getByText('Open (0)'));
+    fireEvent.press(result.getByText('Count 0'));
+    fireEvent.press(result.getByText('Show detail'));
+    expect(result.getByText('Hello (2)')).toBeTruthy();
+    expect(result.queryByText('Count 1')).toBeNull();
+    expect(onBlur).toHaveBeenCalledTimes(1);
+    fireEvent.press(result.getByLabelText('Back in tray'));
+    expect(result.getByText('Count 1')).toBeTruthy();
+    expect(onFocus).toHaveBeenCalledTimes(2);
+    fireEvent.press(result.getByLabelText('Close tray'));
+    expect(result.getByText('Open (0)')).toBeTruthy();
+    expect(result.queryByText('Count 1')).toBeNull();
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  }
+);
 
 test('renders one stateful owner, empty targets, and visible companion content', () => {
   const card = core.defineTransition({
