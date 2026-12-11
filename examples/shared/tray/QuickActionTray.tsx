@@ -110,24 +110,18 @@ function Note({ tray }: TrayScreenProps<Routes, 'note'>) {
 }
 
 function Share({ tray }: TrayScreenProps<Routes, 'share'>) {
-  const [copied, setCopied] = useState(false);
   return (
     <View style={styles.body}>
       <View style={styles.linkCard}>
         <Text style={styles.label}>PRIVATE LINK</Text>
-        <Text style={styles.linkText}>journal.app/s/north-ridge-2026</Text>
+        <Text selectable style={styles.linkText}>
+          journal.app/s/north-ridge-2026
+        </Text>
         <Text style={styles.rowSubtitle}>
           Anyone with this link can view your selected photos.
         </Text>
       </View>
-      <DemoTrayButton
-        title={copied ? 'Link copied' : 'Copy link'}
-        onPress={() => {
-          setCopied(true);
-          tray.dismiss();
-        }}
-        style={styles.cta}
-      />
+      <DemoTrayButton title="Done" onPress={tray.dismiss} style={styles.cta} />
     </View>
   );
 }

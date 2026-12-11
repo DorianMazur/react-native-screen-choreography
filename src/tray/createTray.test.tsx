@@ -7,9 +7,12 @@ import React, {
   useState,
 } from 'react';
 import {
+  AccessibilityInfo,
   BackHandler,
   Dimensions,
+  I18nManager,
   Keyboard,
+  PlatformColor,
   Pressable,
   StyleSheet,
   Text,
@@ -3937,40 +3940,72 @@ function triggerHost(renderer: RenderResult, id?: string) {
   return trigger.findByType(View);
 }
 
+function placeTriggerSheet(renderer: RenderResult) {
+  act(() =>
+    sheet(renderer).props.onPositionChange({
+      nativeEvent: { position: 300, index: 1 },
+    })
+  );
+}
+
+function finishAnimations() {
+  act(() => {
+    for (const complete of mockCompletions.splice(0)) complete(true);
+  });
+}
+
 test('Tray.Trigger morphs open after measuring, hides the trigger while open, and morphs back on dismiss', () => {
   mockCompletions.length = 0;
-  const triggerRect = { x: 96, y: 740, width: 198, height: 52 };
-  const hostRect = { x: 4, y: 24, width: 390, height: 800 };
+  const rtl = jest.replaceProperty(I18nManager, 'isRTL', true);
+  const launcherColor = PlatformColor('labelColor');
+  const triggerRect = { x: 36, y: 740, width: 100, height: 52 };
+  const hostRect = { x: 4, y: 24, width: 300, height: 800 };
   const measureSpy = jest
     .spyOn(TrayTriggerModule, 'measureTriggerNode')
-    .mockImplementation((node) => {
-      const modal = (
-        node as { props?: { accessibilityViewIsModal?: boolean } } | null
-      )?.props?.accessibilityViewIsModal;
-      return modal ? hostRect : triggerRect;
+    .mockImplementation((ref) => {
+      const host = ref.current as { props?: { onLayout?: unknown } } | null;
+      return host?.props?.onLayout ? hostRect : triggerRect;
     });
   try {
     const onPresent = jest.fn();
     const onDismiss = jest.fn();
     let trayRef!: TrayNavigation<Routes>;
+    const Color = createContext('outside');
+    const onMount = jest.fn();
+    const onUnmount = jest.fn();
+    function LauncherButton() {
+      const color = useContext(Color);
+      const [count, setCount] = useState(0);
+      useEffect(() => {
+        onMount();
+        return onUnmount;
+      }, []);
+      return (
+        <Pressable
+          testID="trigger-child"
+          onPress={() => setCount((n) => n + 1)}
+        >
+          <Text>
+            {color} {count}
+          </Text>
+        </Pressable>
+      );
+    }
     function Launcher() {
       trayRef = Tray.useTray();
       return (
-        <Tray.Trigger style={{ borderRadius: 26, backgroundColor: '#242A26' }}>
-          <Pressable
-            testID="trigger-child"
-            accessibilityRole="button"
-            accessibilityLabel="Quick action"
-            onPress={() => trayRef.present('form')}
-          >
-            <Text>Quick action</Text>
-          </Pressable>
+        <Tray.Trigger
+          style={{ borderRadius: 26, backgroundColor: launcherColor }}
+        >
+          <LauncherButton />
         </Tray.Trigger>
       );
     }
     const renderTree = (bg = '#151816') => (
       <Tray.Provider>
-        <Launcher />
+        <Color.Provider value="inside">
+          <Launcher />
+        </Color.Provider>
         <Tray.Stack
           backgroundColor={bg}
           onPresent={onPresent}
@@ -3987,6 +4022,9 @@ test('Tray.Trigger morphs open after measuring, hides the trigger while open, an
     );
     const renderer = renderComponent(renderTree());
 
+    fireEvent.press(renderer.getByTestId('trigger-child'));
+    expect(renderer.getByText('inside 1')).toBeTruthy();
+
     act(() => trayRef.present('form'));
     // Before first measurement, the real trigger stays visible so frame 0 does not flash.
     expect(
@@ -3995,11 +4033,10 @@ test('Tray.Trigger morphs open after measuring, hides the trigger while open, an
     expect(sheet(renderer).props.animateIn).toBe(false);
     expect(onPresent).not.toHaveBeenCalled();
 
+    placeTriggerSheet(renderer);
     layoutPage(renderer, Form, 220);
-    // Once measured, the real trigger hides and the open morph animation runs.
-    expect(StyleSheet.flatten(triggerHost(renderer).props.style)?.opacity).toBe(
-      0
-    );
+    expect(onMount).toHaveBeenCalledTimes(1);
+    expect(onUnmount).not.toHaveBeenCalled();
     expect(mockCompletions.length).toBeGreaterThan(0);
 
     act(() => {
@@ -4009,6 +4046,7 @@ test('Tray.Trigger morphs open after measuring, hides the trigger while open, an
     expect(StyleSheet.flatten(triggerHost(renderer).props.style)?.opacity).toBe(
       0
     );
+    expect(cardStyle(renderer).width).toBe(hostRect.width - 32);
     // Settled morph wrapper resets its explicit morph height so later pushes size to the card.
     const morphContent = () =>
       StyleSheet.flatten(
@@ -4038,7 +4076,10 @@ test('Tray.Trigger morphs open after measuring, hides the trigger while open, an
     expect(mockCompletions.length).toBeGreaterThan(0);
     // Morph origin aligns to the overlay host bounds rather than window height.
     act(() => renderer.rerender(renderTree('#151817')));
-    expect(cardStyle(renderer).left).toBe(triggerRect.x - hostRect.x);
+    expect(cardStyle(renderer).backgroundColor).toEqual(launcherColor);
+    expect(cardStyle(renderer).start).toBe(
+      hostRect.x + hostRect.width - triggerRect.x - triggerRect.width
+    );
     expect(cardStyle(renderer).bottom).toBe(
       hostRect.y + hostRect.height - (triggerRect.y + triggerRect.height)
     );
@@ -4046,6 +4087,9 @@ test('Tray.Trigger morphs open after measuring, hides the trigger while open, an
     act(() => {
       for (const finish of mockCompletions.splice(0)) finish(true);
     });
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(sheet(renderer).props.index).toBe(0);
+    act(() => sheet(renderer).props.onSettle(0));
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(renderer.UNSAFE_queryAllByType('BottomSheet' as never)).toHaveLength(
       0
@@ -4053,7 +4097,11 @@ test('Tray.Trigger morphs open after measuring, hides the trigger while open, an
     expect(
       StyleSheet.flatten(triggerHost(renderer).props.style)?.opacity
     ).not.toBe(0);
+    expect(renderer.getByText('inside 1')).toBeTruthy();
+    expect(onMount).toHaveBeenCalledTimes(1);
+    expect(onUnmount).not.toHaveBeenCalled();
   } finally {
+    rtl.restore();
     measureSpy.mockRestore();
   }
 });
@@ -4089,6 +4137,7 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
     // Opting out of morphing uses the regular native sheet animateIn path.
     act(() => trayRef.present('form', undefined, { trigger: false }));
     expect(sheet(renderer).props.animateIn).toBe(true);
+    expect(measureSpy).not.toHaveBeenCalled();
     act(() => {
       sheet(renderer).props.onSettle(1);
       trayRef.dismiss();
@@ -4099,6 +4148,7 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
     // Presenting with the named trigger morphs open and lets a drag dismiss natively.
     act(() => trayRef.present('form', undefined, { trigger: 'fab' }));
     expect(sheet(renderer).props.animateIn).toBe(false);
+    placeTriggerSheet(renderer);
     layoutPage(renderer, Form, 200);
     act(() => {
       for (const finish of mockCompletions.splice(0)) finish(true);
@@ -4165,6 +4215,12 @@ test('Tray.Trigger dismissal before measurement suppresses onPresent and closes 
     act(() => trayRef.present('form'));
     act(() => trayRef.dismiss());
     expect(onPresent).not.toHaveBeenCalled();
+    placeTriggerSheet(renderer);
+    expect(sheet(renderer).props.index).toBe(0);
+    layoutPage(renderer, Form, 200);
+    expect(mockCompletions).toHaveLength(0);
+    expect(onDismiss).not.toHaveBeenCalled();
+    act(() => sheet(renderer).props.onSettle(0));
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(renderer.UNSAFE_queryAllByType('BottomSheet' as never)).toHaveLength(
       0
@@ -4172,6 +4228,184 @@ test('Tray.Trigger dismissal before measurement suppresses onPresent and closes 
   } finally {
     measureSpy.mockRestore();
   }
+});
+
+function morphFixture() {
+  let tray!: TrayNavigation<Routes>;
+  const onPresent = jest.fn();
+  const onDismiss = jest.fn();
+  function Launcher({ duplicate }: { duplicate: boolean }) {
+    tray = Tray.useTray();
+    return (
+      <>
+        <Tray.Trigger>
+          <Text>First launcher</Text>
+        </Tray.Trigger>
+        {duplicate && (
+          <Tray.Trigger>
+            <Text>Second launcher</Text>
+          </Tray.Trigger>
+        )}
+      </>
+    );
+  }
+  const tree = (duplicate: boolean) => (
+    <Tray.Provider>
+      <Launcher duplicate={duplicate} />
+      <Tray.Stack onPresent={onPresent} onDismiss={onDismiss}>
+        <Tray.Screen name="form" component={Form} />
+        <Tray.Screen name="preview" component={Preview} />
+      </Tray.Stack>
+    </Tray.Provider>
+  );
+  const renderer = renderComponent(tree(true));
+  const open = () => {
+    act(() => tray.present('form'));
+    placeTriggerSheet(renderer);
+    layoutPage(renderer, Form, 200);
+    finishAnimations();
+  };
+  return {
+    renderer,
+    tray,
+    onDismiss,
+    onPresent,
+    open,
+    removeDuplicate: () => renderer.rerender(tree(false)),
+  };
+}
+
+describe('Tray.Trigger session ownership', () => {
+  beforeEach(() => {
+    jest
+      .spyOn(TrayTriggerModule, 'measureTriggerNode')
+      .mockReturnValue({ x: 50, y: 120, width: 100, height: 40 });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  test('a drag reversal rejects late close completion and settlement, and the next dismiss closes', () => {
+    const { renderer, tray, onDismiss, open } = morphFixture();
+    open();
+    act(() => sheet(renderer).props.onSettle(1));
+    act(() => tray.dismiss());
+    const interrupted = mockCompletions.shift()!;
+    act(() => sheet(renderer).props.onIndexChange(1));
+    act(() => sheet(renderer).props.onSettle(0));
+    act(() => interrupted(true));
+    expect(sheet(renderer).props.index).toBe(1);
+    expect(onDismiss).not.toHaveBeenCalled();
+    act(() => tray.dismiss());
+    expect(mockCompletions).toHaveLength(1);
+    act(() => interrupted(true));
+    expect(sheet(renderer).props.index).toBe(1);
+    finishAnimations();
+    expect(sheet(renderer).props.index).toBe(0);
+    expect(onDismiss).not.toHaveBeenCalled();
+    act(() => sheet(renderer).props.onSettle(0));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  test('a second dismiss in the same batch as a drag reversal starts a fresh close', () => {
+    const { renderer, tray, onDismiss, open } = morphFixture();
+    open();
+    act(() => tray.dismiss());
+    const interrupted = mockCompletions.shift()!;
+    act(() => {
+      sheet(renderer).props.onIndexChange(1);
+      sheet(renderer).props.onSettle(0);
+      tray.dismiss();
+      interrupted(true);
+    });
+    expect(sheet(renderer).props.index).toBe(1);
+    expect(mockCompletions).toHaveLength(1);
+    finishAnimations();
+    act(() => sheet(renderer).props.onSettle(0));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([false, 'missing'] as const)(
+    'a queued presentation with trigger %s releases the previous launcher',
+    (option) => {
+      const { renderer, tray, onDismiss, open } = morphFixture();
+      open();
+      const latest = () =>
+        renderer.UNSAFE_getAllByType(Tray.Trigger)[1]!.findByType(View);
+      expect(latest().props.accessibilityElementsHidden).toBe(true);
+      act(() => {
+        tray.dismiss();
+        tray.present('preview', { label: 'Second' }, { trigger: option });
+      });
+      finishAnimations();
+      expect(sheet(renderer).props.index).toBe(0);
+      act(() => sheet(renderer).props.onSettle(0));
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      expect(sheet(renderer).props.animateIn).toBe(true);
+      expect(latest().props.accessibilityElementsHidden).toBe(false);
+    }
+  );
+
+  test('a removed duplicate cannot morph back to another launcher with the same id', () => {
+    const { renderer, tray, removeDuplicate, open } = morphFixture();
+    open();
+    const hidden = () =>
+      renderer
+        .UNSAFE_getAllByType(Tray.Trigger)
+        .map((node) => node.findByType(View).props.accessibilityElementsHidden);
+    expect(hidden()).toEqual([false, true]);
+    removeDuplicate();
+    act(() => tray.dismiss());
+    expect(mockCompletions).toHaveLength(0);
+    expect(sheet(renderer).props.index).toBe(0);
+    expect(hidden()).toEqual([false]);
+    act(() => sheet(renderer).props.onSettle(0));
+    open();
+    expect(hidden()).toEqual([true]);
+  });
+
+  test.each(['before layout', 'during animation'] as const)(
+    'enabling Reduce Motion %s settles the card and disabling it leaves the session visible',
+    (stage) => {
+      const listeners = jest.spyOn(AccessibilityInfo, 'addEventListener');
+      const { renderer, tray, onPresent, onDismiss } = morphFixture();
+      act(() => tray.present('form'));
+      placeTriggerSheet(renderer);
+      if (stage === 'during animation') layoutPage(renderer, Form, 200);
+      const interrupted = mockCompletions.shift();
+      const changed = (enabled: boolean) => {
+        for (const [event, listener] of listeners.mock.calls)
+          if (event === 'reduceMotionChanged') listener(enabled);
+      };
+      act(() => changed(true));
+      if (stage === 'before layout') layoutPage(renderer, Form, 200);
+      expect(onPresent).toHaveBeenCalledTimes(1);
+      act(() => changed(false));
+      act(() => interrupted?.(true));
+      expect(cardStyle(renderer).opacity).toBe(1);
+      expect(onPresent).toHaveBeenCalledTimes(1);
+      act(() => tray.dismiss());
+      expect(sheet(renderer).props.index).toBe(0);
+      expect(mockCompletions).toHaveLength(0);
+      act(() => sheet(renderer).props.onSettle(0));
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+    }
+  );
+});
+
+test('stock Fabric trigger geometry rejects replaced nodes and empty frames', () => {
+  const rect = { x: 41, y: 85, width: 100, height: 36 };
+  const measure = jest.fn(() => rect);
+  const ref = { current: { unstable_getBoundingClientRect: measure } };
+  const nativeRef = ref as unknown as React.RefObject<
+    React.ComponentRef<typeof View>
+  >;
+  expect(TrayTriggerModule.measureTriggerNode(nativeRef)).toEqual(rect);
+  measure.mockReturnValueOnce({ ...rect, width: 0 });
+  expect(TrayTriggerModule.measureTriggerNode(nativeRef)).toBeNull();
+  measure.mockImplementationOnce(() => {
+    ref.current = { unstable_getBoundingClientRect: jest.fn() };
+    return rect;
+  });
+  expect(TrayTriggerModule.measureTriggerNode(nativeRef)).toBeNull();
 });
 
 test('Tray.Trigger throws when rendered outside its Tray.Provider', () => {

@@ -46,7 +46,12 @@ jest.mock('react-native-keyboard-controller', () => {
   throw new Error('The choreography mock loaded the keyboard controller');
 });
 
-test('a mocked tray presents declared screens, retains local state on Back, and dismisses', () => {
+test.each(['list', false] as const)(
+  'a mocked tray with trigger %s presents declared screens, retains local state on Back, and dismisses',
+  exerciseMockedTray
+);
+
+function exerciseMockedTray(trigger: string | false) {
   type Routes = { list: undefined; detail: { label: string } };
   const Tray = createTray<Routes>();
   const onFocus = jest.fn();
@@ -56,10 +61,10 @@ test('a mocked tray presents declared screens, retains local state on Back, and 
     const tray = Tray.useTray();
     const depth = Tray.useTrayState((state) => state.depth);
     return (
-      <Tray.Trigger>
+      <Tray.Trigger id="list">
         <Button
           title={`Open (${depth})`}
-          onPress={() => tray.present('list')}
+          onPress={() => tray.present('list', undefined, { trigger })}
         />
       </Tray.Trigger>
     );
@@ -117,7 +122,7 @@ test('a mocked tray presents declared screens, retains local state on Back, and 
   expect(result.getByText('Open (0)')).toBeTruthy();
   expect(result.queryByText('Count 1')).toBeNull();
   expect(onDismiss).toHaveBeenCalledTimes(1);
-});
+}
 
 test('renders one stateful owner, empty targets, and visible companion content', () => {
   const card = core.defineTransition({

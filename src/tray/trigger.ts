@@ -3,8 +3,14 @@ import {
   StyleSheet,
   type ColorValue,
   type StyleProp,
+  type View,
   type ViewStyle,
 } from 'react-native';
+
+import {
+  captureFabricLayout,
+  hasFabricLayoutCapture,
+} from '../core/fabricLayout';
 
 export const DEFAULT_TRIGGER_ID = 'default';
 
@@ -17,52 +23,57 @@ export interface TrayTriggerRect {
 
 export interface TrayTriggerSnapshot {
   id: string;
+  token: symbol;
   rect: TrayTriggerRect;
   borderRadius: number;
   backgroundColor?: ColorValue;
-  content: ReactNode;
 }
 
-export interface RegisteredTrayTrigger {
+interface RegisteredTrayTrigger {
+  token: symbol;
   capture: () => TrayTriggerSnapshot | null;
 }
 
-export interface TrayTriggerRegistry {
-  register: (id: string, entry: RegisteredTrayTrigger) => () => void;
-  capture: (option?: string | false) => TrayTriggerSnapshot | null;
-  setHiddenId: (id: string | undefined) => void;
-  getHiddenId: () => string | undefined;
-  subscribeHidden: (listener: () => void) => () => void;
-}
+export type TrayTriggerRegistry = ReturnType<typeof createTrayTriggerRegistry>;
 
-export function createTrayTriggerRegistry(): TrayTriggerRegistry {
-  const entries = new Map<string, RegisteredTrayTrigger>();
+export function createTrayTriggerRegistry() {
+  const entries = new Map<string, RegisteredTrayTrigger[]>();
   const hiddenListeners = new Set<() => void>();
-  let hiddenId: string | undefined;
-
+  let hidden: symbol | undefined;
+  function setHidden(next?: symbol) {
+    if (hidden === next) return;
+    hidden = next;
+    hiddenListeners.forEach((listener) => listener());
+  }
   return {
-    register(id, entry) {
-      entries.set(id, entry);
+    register(id: string, entry: RegisteredTrayTrigger) {
+      const group = entries.get(id) ?? [];
+      entries.set(id, [...group, entry]);
       return () => {
-        if (entries.get(id) === entry) {
-          entries.delete(id);
-        }
+        const remaining = entries.get(id)?.filter((item) => item !== entry);
+        if (remaining?.length) entries.set(id, remaining);
+        else entries.delete(id);
+        if (hidden === entry.token) setHidden();
       };
     },
-    capture(option) {
+    capture(option?: string | false, token?: symbol) {
       if (option === false) return null;
-      const id = option ?? DEFAULT_TRIGGER_ID;
-      return entries.get(id)?.capture() ?? null;
+      const group = entries.get(option ?? DEFAULT_TRIGGER_ID);
+      const entry = token
+        ? group?.find((item) => item.token === token)
+        : group?.at(-1);
+      return entry?.capture() ?? null;
     },
-    setHiddenId(next) {
-      if (next === hiddenId) return;
-      hiddenId = next;
-      hiddenListeners.forEach((listener) => listener());
+    hide(id: string, token: symbol) {
+      if (!entries.get(id)?.some((entry) => entry.token === token))
+        return undefined;
+      setHidden(token);
+      return () => {
+        if (hidden === token) setHidden();
+      };
     },
-    getHiddenId() {
-      return hiddenId;
-    },
-    subscribeHidden(listener) {
+    isHidden: (token: symbol) => hidden === token,
+    subscribeHidden(listener: () => void) {
       hiddenListeners.add(listener);
       return () => {
         hiddenListeners.delete(listener);
@@ -109,11 +120,32 @@ export function resolveTriggerAppearance(
 }
 
 export function measureTriggerNode(
-  node: { getBoundingClientRect?: () => DOMRect } | null
+  ref: React.RefObject<React.ComponentRef<typeof View> | null>
 ): TrayTriggerRect | null {
-  if (!node || typeof node.getBoundingClientRect !== 'function') return null;
+  // Read the same completed Fabric coordinate space for the source and host.
+  // A rejected mount must not be rescued by sampling a different revision.
+  if (hasFabricLayoutCapture()) {
+    const capture = captureFabricLayout([{ id: 'rect', ref, screenRef: ref }]);
+    const frame = capture?.metrics.get('rect');
+    return frame
+      ? {
+          x: frame.pageX,
+          y: frame.pageY,
+          width: frame.width,
+          height: frame.height,
+        }
+      : null;
+  }
+  const node = ref.current as
+    | (React.ComponentRef<typeof View> & {
+        unstable_getBoundingClientRect?: () => DOMRect;
+      })
+    | null;
+  if (!node) return null;
   try {
-    const rect = node.getBoundingClientRect();
+    const rect =
+      node.getBoundingClientRect?.() ?? node.unstable_getBoundingClientRect?.();
+    if (ref.current !== node) return null;
     if (
       !rect ||
       ![rect.x, rect.y, rect.width, rect.height].every(

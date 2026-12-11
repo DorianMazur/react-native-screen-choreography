@@ -168,7 +168,7 @@ Wrap a launcher button in `Tray.Trigger` inside its `Tray.Provider` to morph tha
 | `style`           | —           | Wrapper style; `borderRadius` and `backgroundColor` are read for morphing by default. |
 | `borderRadius`    | Inferred    | Override the starting and ending corner radius for the morph.                         |
 | `backgroundColor` | Inferred    | Override the starting and ending surface color for the morph.                         |
-| `children`        | Required    | The trigger button rendered at rest and crossfaded during morphing.                   |
+| `children`        | Required    | The launcher stays mounted in place and keeps its state while hidden.                 |
 
 While open, the trigger hides without collapsing its layout space. Programmatic dismissal, Close, backdrop taps, and root Back morph the tray back into the trigger; dragging down continues to dismiss with the native sheet gesture. With Reduce Motion enabled, the tray opens and closes without morphing.
 

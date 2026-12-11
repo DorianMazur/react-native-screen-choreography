@@ -1,3 +1,5 @@
+import type { TrayTriggerSnapshot } from './trigger';
+
 export interface TrayEntry {
   key: string;
   name: string;
@@ -34,6 +36,7 @@ export interface TrayStackState {
   closeSource?: 'programmatic' | 'drag';
   /** Requested trigger option for the current presentation session. */
   trigger?: string | false;
+  triggerSnapshot?: TrayTriggerSnapshot;
   /** Whether this session has received its first native open settlement. */
   presented: boolean;
   /** Whether native opening or reopening after an interrupted dismissal has settled. */
@@ -153,6 +156,7 @@ export function trayReducer(
         phase: 'closed',
         closeSource: undefined,
         trigger: undefined,
+        triggerSnapshot: undefined,
         nativeSettled: false,
         entries: [],
         transition: undefined,

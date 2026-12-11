@@ -22,24 +22,21 @@ import {
 } from 'react-native';
 import type { ColorValue, ViewStyle } from 'react-native';
 import {
-  BottomSheet,
   BottomSheetProvider,
   ModalBottomSheet,
   type BottomSheetProps,
 } from '@swmansion/react-native-bottom-sheet';
 import Animated, {
-  interpolate,
-  interpolateColor,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
-  useEvent,
   useReducedMotion,
   useSharedValue,
 } from 'react-native-reanimated';
 import type { SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { NativeOverlay } from '../native/NativeOverlay';
+import { hasFabricLayoutCapture } from '../core/fabricLayout';
 import { ChoreographyActionsContext } from '../core/ChoreographyContext';
 import { ScreenIdContext } from '../core/screenIdContext';
 import { ChoreographyProgressProvider } from '../core/ChoreographyProgressContext';
@@ -50,6 +47,7 @@ import {
 } from './TrayChoreography';
 import { readTrayDeclaration } from './declarations';
 import { useTrayKeyboard } from './useTrayKeyboard';
+import { TrayTriggerSheet, TrayTriggerViewport } from './TrayTriggerSheet';
 import { useTrayNativeSheet } from './useTrayNativeSheet';
 import { useTrayFocusEffect } from './useTrayFocusEffect';
 import { TrayHeaderLayer } from './TrayHeaderLayer';
@@ -64,6 +62,7 @@ import {
   createTrayTriggerRegistry,
   measureTriggerNode,
   resolveTriggerAppearance,
+  type TrayTriggerRect,
   type TrayTriggerRegistry,
   type TrayTriggerSnapshot,
 } from './trigger';
@@ -171,43 +170,38 @@ export function createTray<P extends TrayParamList>() {
     if (!triggers)
       throw new Error('Tray.Trigger must be used inside its Tray.Provider.');
     const viewRef = useRef<React.ComponentRef<typeof View> | null>(null);
-    const latest = useRef({
-      id,
-      style,
-      borderRadius,
-      backgroundColor,
-      children,
+    const [token] = useState(() => {
+      // A standalone tray can mount before any ChoreographyProvider. Install
+      // the observer before Fabric commits this launcher, including its first use.
+      hasFabricLayoutCapture();
+      return Symbol(id);
     });
-    latest.current = { id, style, borderRadius, backgroundColor, children };
+    const appearance = useRef<ReturnType<typeof resolveTriggerAppearance>>({
+      borderRadius: 0,
+    });
     useLayoutEffect(() => {
+      appearance.current = resolveTriggerAppearance(
+        style,
+        children,
+        borderRadius,
+        backgroundColor
+      );
+    }, [style, children, borderRadius, backgroundColor]);
+    useLayoutEffect(() => {
+      const node = viewRef.current;
       return triggers.register(id, {
+        token,
         capture: () => {
-          const rect = measureTriggerNode(
-            viewRef.current as unknown as {
-              getBoundingClientRect?: () => DOMRect;
-            } | null
-          );
+          const rect =
+            node === viewRef.current ? measureTriggerNode(viewRef) : null;
           if (!rect) return null;
-          const current = latest.current;
-          const appearance = resolveTriggerAppearance(
-            current.style,
-            current.children,
-            current.borderRadius,
-            current.backgroundColor
-          );
-          return {
-            id: current.id,
-            rect,
-            borderRadius: appearance.borderRadius,
-            backgroundColor: appearance.backgroundColor,
-            content: current.children,
-          };
+          return { id, token, rect, ...appearance.current };
         },
       });
-    }, [triggers, id]);
+    }, [triggers, id, token]);
     const hidden = useSyncExternalStore(
       triggers.subscribeHidden,
-      () => triggers.getHiddenId() === id,
+      () => triggers.isHidden(token),
       () => false
     );
     return (
@@ -227,10 +221,10 @@ export function createTray<P extends TrayParamList>() {
   function Provider({ children }: TrayProviderProps) {
     const declaration = readTrayDeclaration<P>(children, Stack, Screen);
     const diagnostics = useContext(TrayDiagnosticsContext);
-    const [store] = useState(() =>
-      createTrayStateStore<P>(diagnostics?.dispatch)
-    );
     const [triggers] = useState(createTrayTriggerRegistry);
+    const [store] = useState(() =>
+      createTrayStateStore<P>(diagnostics?.dispatch, triggers.capture)
+    );
     useLayoutEffect(() => {
       store.setObserver(diagnostics?.dispatch);
       return () => store.setObserver(undefined);
@@ -336,27 +330,6 @@ export function createTray<P extends TrayParamList>() {
       };
     }, [dispatch]);
     const isPresented = state.phase !== 'closed';
-    const sessionTrigger = useRef<{
-      session: number;
-      snapshot: TrayTriggerSnapshot | null;
-    }>({ session: 0, snapshot: null });
-    if (isPresented) {
-      if (sessionTrigger.current.session !== state.session) {
-        sessionTrigger.current = {
-          session: state.session,
-          snapshot: triggers.capture(state.trigger),
-        };
-      }
-    } else if (sessionTrigger.current.snapshot !== null) {
-      sessionTrigger.current = { session: state.session, snapshot: null };
-    }
-    const activeTrigger = isPresented ? sessionTrigger.current.snapshot : null;
-
-    useLayoutEffect(() => {
-      if (!isPresented) triggers.setHiddenId(undefined);
-    }, [isPresented, triggers]);
-    useLayoutEffect(() => () => triggers.setHiddenId(undefined), [triggers]);
-
     useEffect(() => {
       // A child effect may have dispatched again before this effect runs.
       // Wait for that state to commit before delivering its lifecycle events.
@@ -416,7 +389,7 @@ export function createTray<P extends TrayParamList>() {
                       state={state}
                       dispatch={dispatch}
                       tray={tray}
-                      trigger={activeTrigger}
+                      trigger={state.triggerSnapshot}
                       triggers={triggers}
                       screenContext={ScreenContext}
                       keyboardContext={KeyboardContext}
@@ -445,7 +418,38 @@ export function createTray<P extends TrayParamList>() {
   };
 }
 
-function TrayHost<P extends TrayParamList>({
+type TrayHostProps<P extends TrayParamList> = Omit<
+  TrayStackProps<P>,
+  'children' | 'animation'
+> & {
+  animation: ResolvedTrayAnimation;
+  screens: TrayScreenMap<P>;
+  state: TrayStackState;
+  dispatch: React.Dispatch<TrayAction>;
+  tray: TrayNavigation<P>;
+  trigger?: TrayTriggerSnapshot;
+  triggers: TrayTriggerRegistry;
+  screenContext: React.Context<string | undefined>;
+  keyboardContext: React.Context<TrayKeyboardState | null>;
+  navigationContext: React.Context<TrayNavigation<P> | null>;
+  bindNavigation: (key: string) => TrayNavigation<P>;
+};
+
+function TrayHost<P extends TrayParamList>(props: TrayHostProps<P>) {
+  const { width, height } = useWindowDimensions();
+  if (props.trigger) {
+    return (
+      <TrayTriggerViewport width={width} height={height}>
+        {(viewport) => <TrayHostContent {...props} viewport={viewport} />}
+      </TrayTriggerViewport>
+    );
+  }
+  return (
+    <TrayHostContent {...props} viewport={{ x: 0, y: 0, width, height }} />
+  );
+}
+
+function TrayHostContent<P extends TrayParamList>({
   state,
   dispatch,
   tray,
@@ -470,20 +474,9 @@ function TrayHost<P extends TrayParamList>({
   dismissDisabled = false,
   animation,
   fullScreenTransition = 'fade',
-}: Omit<TrayStackProps<P>, 'children' | 'animation'> & {
-  animation: ResolvedTrayAnimation;
-  screens: TrayScreenMap<P>;
-  state: TrayStackState;
-  dispatch: React.Dispatch<TrayAction>;
-  tray: TrayNavigation<P>;
-  trigger: TrayTriggerSnapshot | null;
-  triggers: TrayTriggerRegistry;
-  screenContext: React.Context<string | undefined>;
-  keyboardContext: React.Context<TrayKeyboardState | null>;
-  navigationContext: React.Context<TrayNavigation<P> | null>;
-  bindNavigation: (key: string) => TrayNavigation<P>;
-}) {
-  const { height, width } = useWindowDimensions();
+  viewport,
+}: TrayHostProps<P> & { viewport: TrayTriggerRect }) {
+  const { width, height } = viewport;
   const DiagnosticObserver = useContext(TrayDiagnosticsContext)?.Observer;
   const keyboard = useTrayKeyboard();
   const nativeSheet = useTrayNativeSheet();
@@ -519,9 +512,9 @@ function TrayHost<P extends TrayParamList>({
   // With `animateIn` off it is placed at the open detent without one, so the
   // tray would stay `opening` and reject every push. Settle it here instead.
   useEffect(() => {
-    if (reducedMotion && state.phase === 'opening')
+    if (!trigger && reducedMotion && state.phase === 'opening')
       dispatch({ type: 'settled', session: state.session, index: 1 });
-  }, [reducedMotion, state.phase, state.session, dispatch]);
+  }, [trigger, reducedMotion, state.phase, state.session, dispatch]);
   const active = state.entries[state.entries.length - 1]!;
   const entries = [...state.entries, ...(state.transition?.retained ?? [])];
   const renderHeader = screens[active.name]?.renderHeader ?? stackRenderHeader;
@@ -596,147 +589,11 @@ function TrayHost<P extends TrayParamList>({
   const contentHeight = useSharedValue(-1);
   const [hasMeasured, setHasMeasured] = useState(false);
   const measuredHeight = useRef(-1);
-  const hasTrigger = trigger !== null;
-  const morphEnabled = hasTrigger && !reducedMotion;
-  const isProgrammaticClosing =
-    state.phase === 'closing' && state.closeSource !== 'drag';
-  const [morphSettled, setMorphSettled] = useState(!morphEnabled);
-  const isMorphing =
-    morphEnabled &&
-    hasMeasured &&
-    (state.phase === 'opening' || isProgrammaticClosing || !morphSettled);
-  const measuringTrigger = morphEnabled && !hasMeasured;
-  const morphProgress = useSharedValue(morphEnabled ? 0 : 1);
-  const sheetDragIndex = useSharedValue(1);
-  const triggerX = useSharedValue(trigger?.rect.x ?? 0);
-  const triggerY = useSharedValue(trigger?.rect.y ?? 0);
-  const triggerWidth = useSharedValue(trigger?.rect.width ?? 0);
-  const triggerHeight = useSharedValue(trigger?.rect.height ?? 0);
-  const hostLeft = useSharedValue(0);
-  const hostBottom = useSharedValue(height);
-  const hostRef = useRef<React.ComponentRef<typeof View> | null>(null);
-  const syncHostRect = useCallback(() => {
-    const rect = measureTriggerNode(
-      hostRef.current as unknown as {
-        getBoundingClientRect?: () => DOMRect;
-      } | null
-    );
-    if (rect) {
-      hostLeft.value = rect.x;
-      hostBottom.value = rect.y + rect.height;
-    } else {
-      hostLeft.value = 0;
-      hostBottom.value = height;
-    }
-  }, [height, hostLeft, hostBottom]);
-  const morphOpened = useRef(!morphEnabled);
-  const morphClosed = useRef(false);
-  const triggerBg = trigger?.backgroundColor;
-  const canInterpolateTriggerBg =
-    typeof triggerBg === 'string' &&
-    typeof backgroundColor === 'string' &&
-    triggerBg !== backgroundColor;
-  const triggerRadius = trigger?.borderRadius ?? 0;
-  const handleMorphOpenEnd = useCallback(
-    (session: number) => {
-      setMorphSettled(true);
-      dispatch({ type: 'settled', session, index: 1 });
-    },
-    [dispatch]
-  );
-  const handleMorphCloseEnd = useCallback(
-    (session: number) => {
-      dispatch({ type: 'settled', session, index: 0 });
-    },
-    [dispatch]
-  );
-  useLayoutEffect(() => {
-    if (!hasTrigger) return;
-    const hide =
-      (!morphEnabled || hasMeasured) &&
-      !(state.phase === 'closing' && state.closeSource === 'drag');
-    triggers.setHiddenId(hide ? trigger.id : undefined);
-  }, [
-    hasTrigger,
-    morphEnabled,
-    hasMeasured,
-    state.phase,
-    state.closeSource,
-    trigger,
-    triggers,
-  ]);
-  useLayoutEffect(() => {
-    if (
-      !morphEnabled ||
-      !hasMeasured ||
-      state.phase !== 'opening' ||
-      morphOpened.current
-    )
-      return;
-    morphOpened.current = true;
-    syncHostRect();
-    sheetDragIndex.value = 1;
-    morphProgress.value = animateTrayValue(1, animation, (finished) => {
-      'worklet';
-      if (finished) scheduleOnRN(handleMorphOpenEnd, state.session);
-    });
-  }, [
-    morphEnabled,
-    hasMeasured,
-    state.phase,
-    state.session,
-    animation,
-    morphProgress,
-    sheetDragIndex,
-    syncHostRect,
-    handleMorphOpenEnd,
-  ]);
-  useLayoutEffect(() => {
-    if (!morphEnabled || !isProgrammaticClosing || morphClosed.current) return;
-    if (!hasMeasured) {
-      morphClosed.current = true;
-      dispatch({ type: 'settled', session: state.session, index: 0 });
-      return;
-    }
-    morphClosed.current = true;
-    syncHostRect();
-    const fresh = triggers.capture(trigger.id);
-    if (fresh) {
-      triggerX.value = fresh.rect.x;
-      triggerY.value = fresh.rect.y;
-      triggerWidth.value = fresh.rect.width;
-      triggerHeight.value = fresh.rect.height;
-    }
-    morphProgress.value = animateTrayValue(0, animation, (finished) => {
-      'worklet';
-      if (finished) scheduleOnRN(handleMorphCloseEnd, state.session);
-    });
-  }, [
-    morphEnabled,
-    isProgrammaticClosing,
-    hasMeasured,
-    state.session,
-    animation,
-    morphProgress,
-    handleMorphCloseEnd,
-    dispatch,
-    triggers,
-    trigger,
-    triggerX,
-    triggerY,
-    triggerWidth,
-    triggerHeight,
-    syncHostRect,
-  ]);
-  const handlePositionChange = useEvent<{ position: number; index: number }>(
-    (event) => {
-      'worklet';
-      sheetDragIndex.value = Math.max(0, Math.min(1, event.index));
-    },
-    ['onPositionChange']
-  );
   const intrinsic =
-    hasMeasured && !state.transition && !fullScreen && !isMorphing;
+    hasMeasured &&
+    !state.transition &&
+    !fullScreen &&
+    (!trigger || state.phase === 'open' || state.closeSource === 'drag');
   const destinationHeight = fullScreen
     ? height
     : (pageHeights.current.get(active.key) ?? -headerHeight - paddingBottom) +
@@ -908,127 +765,15 @@ function TrayHost<P extends TrayParamList>({
   const compactSpace = useDerivedValue(
     () => viewportSpace.value - keyboardGap * keyboardProgress.value - 6
   );
-  const morphBackdropStyle = useAnimatedStyle(() => {
-    if (!hasTrigger) return { opacity: 0 };
-    if (measuringTrigger) return { opacity: 0 };
-    const value = isMorphing
-      ? Math.max(0, Math.min(1, morphProgress.value))
-      : Math.max(0, Math.min(1, sheetDragIndex.value));
-    return { opacity: value };
-  });
-  const morphSlotStyle = useAnimatedStyle(() => {
-    if (!hasTrigger || !isMorphing) {
-      return { width, height: 'auto' };
-    }
-    const expanded = Math.max(0, Math.min(1, visualExpansion.value));
-    const liveGap =
-      floatingBottomInset * (1 - keyboardProgress.value) +
-      keyboardGap * keyboardProgress.value;
-    const settledHeight = Math.max(headerHeight, cardHeight.value);
-    return {
-      width,
-      height: settledHeight + liveGap * (1 - expanded),
-    };
-  });
-  const morphTrayContentStyle = useAnimatedStyle(() => {
-    if (!hasTrigger || !isMorphing) {
-      return {
-        width: '100%',
-        height: intrinsic || cardHeight.value < 0 ? 'auto' : cardHeight.value,
-        opacity: 1,
-        transform: [{ scale: 1 }],
-      };
-    }
-    const expanded = Math.max(0, Math.min(1, visualExpansion.value));
-    const settledMargin = margin * (1 - expanded);
-    const settledWidth = width - 2 * settledMargin;
-    const settledHeight = Math.max(headerHeight, cardHeight.value);
-    const scale = interpolate(
-      morphProgress.value,
-      [0.25, 1],
-      [0.96, 1],
-      'clamp'
-    );
-    return {
-      width: settledWidth,
-      height: settledHeight,
-      alignSelf: 'center',
-      opacity: interpolate(morphProgress.value, [0.3, 0.85], [0, 1], 'clamp'),
-      transform: [{ scale }],
-    };
-  });
-  const triggerPreviewStyle = useAnimatedStyle(() => ({
-    width: triggerWidth.value,
-    height: triggerHeight.value,
-    opacity: interpolate(morphProgress.value, [0, 0.25], [1, 0], 'clamp'),
-  }));
   const cardGeometry = useAnimatedStyle(() => {
     const expanded = Math.max(0, Math.min(1, visualExpansion.value));
     const liveGap =
       floatingBottomInset * (1 - keyboardProgress.value) +
       keyboardGap * keyboardProgress.value;
-    if (hasTrigger && isMorphing) {
-      const m = morphProgress.value;
-      const clamped = Math.max(0, Math.min(1, m));
-      const settledMargin = margin * (1 - expanded);
-      const settledGap = liveGap * (1 - expanded);
-      const toX = settledMargin;
-      const toBottom = settledGap;
-      const toW = width - 2 * settledMargin;
-      const toH = Math.max(headerHeight, cardHeight.value);
-      const fromX = triggerX.value - hostLeft.value;
-      const fromBottom =
-        hostBottom.value -
-        keyboardHeight.value -
-        (triggerY.value + triggerHeight.value);
-      const fromW = triggerWidth.value;
-      const fromH = triggerHeight.value;
-      const toRadiusTop = 30 * (1 - expanded);
-      const toRadiusBottom = appearance === 'sheet' ? 0 : 30 * (1 - expanded);
-      return {
-        position: 'absolute',
-        left: fromX + (toX - fromX) * m,
-        bottom: fromBottom + (toBottom - fromBottom) * m,
-        width: Math.max(1, fromW + (toW - fromW) * m),
-        height: Math.max(1, fromH + (toH - fromH) * m),
-        marginHorizontal: 0,
-        marginBottom: 0,
-        opacity: 1,
-        borderRadius: Math.max(
-          0,
-          triggerRadius + (toRadiusTop - triggerRadius) * m
-        ),
-        borderBottomLeftRadius: Math.max(
-          0,
-          triggerRadius + (toRadiusBottom - triggerRadius) * m
-        ),
-        borderBottomRightRadius: Math.max(
-          0,
-          triggerRadius + (toRadiusBottom - triggerRadius) * m
-        ),
-        backgroundColor: canInterpolateTriggerBg
-          ? interpolateColor(
-              clamped,
-              [0, 1],
-              [triggerBg as string, backgroundColor as string]
-            )
-          : backgroundColor,
-      };
-    }
     return {
       // A settled compact page owns its height through Yoga. Reflecting its
       // animated layout through onLayout and another spring clips the growing
       // content while the card trails behind (especially on keyboard close).
-      ...(hasTrigger
-        ? {
-            position: 'relative' as const,
-            left: 0,
-            bottom: 0,
-            width: width - 2 * margin * (1 - expanded),
-            opacity: measuringTrigger ? 0 : 1,
-            backgroundColor,
-          }
-        : {}),
       height: intrinsic || cardHeight.value < 0 ? 'auto' : cardHeight.value,
       marginHorizontal: margin * (1 - expanded),
       marginBottom: liveGap * (1 - expanded),
@@ -1085,17 +830,6 @@ function TrayHost<P extends TrayParamList>({
   const sheetDetents: NonNullable<BottomSheetProps['detents']> = dismissDisabled
     ? [{ value: 0, programmatic: true }, 'content']
     : [...DETENTS];
-  const sheetIndex = hasTrigger
-    ? morphEnabled
-      ? state.phase === 'closing' && state.closeSource === 'drag'
-        ? 0
-        : 1
-      : state.phase === 'closing'
-        ? 0
-        : 1
-    : state.phase === 'closing'
-      ? 0
-      : 1;
   const handleSheetIndexChange = (index: number) => {
     if (isBlockedSnap(index)) {
       nativeSheet.reopen();
@@ -1324,34 +1058,28 @@ function TrayHost<P extends TrayParamList>({
     </>
   );
 
-  const sheetCard = hasTrigger ? (
-    <Animated.View pointerEvents="box-none" style={morphSlotStyle}>
-      <Animated.View style={[styles.card, cardGeometry]}>
-        <Animated.View style={morphTrayContentStyle}>{cardInner}</Animated.View>
-        {isMorphing && trigger.content != null && (
-          <Animated.View
-            pointerEvents="none"
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-            style={[styles.triggerPreview, triggerPreviewStyle]}
-          >
-            {trigger.content}
-          </Animated.View>
-        )}
-      </Animated.View>
-    </Animated.View>
-  ) : (
-    <Animated.View style={[styles.card, { backgroundColor }, cardGeometry]}>
-      {cardInner}
-    </Animated.View>
+  const sheetProps = {
+    detents: sheetDetents,
+    style: sheetPosition as ViewStyle,
+    wrapNativeView: nativeSheet.wrapNativeView,
+    extendUnderStatusBar: true,
+    animateContentHeight: false,
+    onIndexChange: handleSheetIndexChange,
+    onSettle: handleSheetSettle,
+  };
+  const backdrop = (
+    <Pressable
+      style={styles.fill}
+      accessibilityRole="button"
+      accessibilityLabel="Dismiss tray"
+      disabled={dismissDisabled}
+      accessibilityState={{ disabled: dismissDisabled }}
+      onPress={tray.dismiss}
+    />
   );
-
   return (
     <KeyboardContext.Provider value={keyboardState}>
       <View
-        ref={hostRef}
-        collapsable={false}
-        onLayout={syncHostRect}
         style={styles.fill}
         pointerEvents="box-none"
         accessibilityViewIsModal
@@ -1359,61 +1087,53 @@ function TrayHost<P extends TrayParamList>({
           if (canGoBack || !dismissDisabled) tray.back();
         }}
       >
-        {hasTrigger && (
-          <Animated.View
-            pointerEvents="none"
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-            style={[
-              styles.fill,
-              { backgroundColor: backdropColor },
-              morphBackdropStyle,
-            ]}
-          />
-        )}
-        <Pressable
-          style={styles.fill}
-          accessibilityRole="button"
-          accessibilityLabel="Dismiss tray"
-          disabled={dismissDisabled}
-          accessibilityState={{ disabled: dismissDisabled }}
-          onPress={tray.dismiss}
-        />
-        {hasTrigger ? (
-          <BottomSheet
-            detents={sheetDetents}
-            index={sheetIndex}
-            style={sheetPosition as ViewStyle}
-            wrapNativeView={nativeSheet.wrapNativeView}
-            extendUnderStatusBar
-            animateIn={false}
-            animateContentHeight={false}
-            onIndexChange={handleSheetIndexChange}
-            onSettle={handleSheetSettle}
-            onPositionChange={
-              handlePositionChange as unknown as BottomSheetProps['onPositionChange']
-            }
+        {trigger ? (
+          <TrayTriggerSheet
+            trigger={trigger}
+            triggers={triggers}
+            viewport={viewport}
+            phase={state.phase}
+            closeSource={state.closeSource}
+            session={state.session}
+            dispatch={dispatch}
+            animation={animation}
+            reducedMotion={reducedMotion}
+            hasMeasured={hasMeasured}
+            intrinsic={intrinsic}
+            appearance={appearance}
+            cardHeight={cardHeight}
+            expansion={visualExpansion}
+            margin={margin}
+            floatingBottomInset={floatingBottomInset}
+            keyboardGap={keyboardGap}
+            keyboardProgress={keyboardProgress}
+            keyboardHeight={keyboardHeight}
+            backgroundColor={backgroundColor}
+            backdropColor={backdropColor}
+            backdrop={backdrop}
+            sheetProps={sheetProps}
           >
-            {sheetCard}
-          </BottomSheet>
+            {cardInner}
+          </TrayTriggerSheet>
         ) : (
-          <BottomSheetProvider>
-            <ModalBottomSheet
-              detents={sheetDetents}
-              index={sheetIndex}
-              style={sheetPosition as ViewStyle}
-              wrapNativeView={nativeSheet.wrapNativeView}
-              extendUnderStatusBar
-              animateIn={!reducedMotion}
-              animateContentHeight={false}
-              scrimColor={backdropColor}
-              scrimOpacities={[0, 1]}
-              onIndexChange={handleSheetIndexChange}
-              onSettle={handleSheetSettle}
-            >
-              {sheetCard}
-            </ModalBottomSheet>
-          </BottomSheetProvider>
+          <>
+            {backdrop}
+            <BottomSheetProvider>
+              <ModalBottomSheet
+                {...sheetProps}
+                index={state.phase === 'closing' ? 0 : 1}
+                animateIn={!reducedMotion}
+                scrimColor={backdropColor}
+                scrimOpacities={[0, 1]}
+              >
+                <Animated.View
+                  style={[styles.card, { backgroundColor }, cardGeometry]}
+                >
+                  {cardInner}
+                </Animated.View>
+              </ModalBottomSheet>
+            </BottomSheetProvider>
+          </>
         )}
         {/* Keep the full-screen surface behind translucent keyboards without
           adding the covered area to the sheet's content detent. */}
@@ -1826,11 +1546,6 @@ const styles = StyleSheet.create({
   fill: { ...StyleSheet.absoluteFill },
   card: { overflow: 'hidden' },
   hiddenTrigger: { opacity: 0 },
-  triggerPreview: {
-    position: 'absolute',
-    bottom: 0,
-    alignSelf: 'center',
-  },
   centered: { alignSelf: 'center' },
   headers: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
   handle: {
