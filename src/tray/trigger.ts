@@ -5,7 +5,6 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import type { SharedValue } from 'react-native-reanimated';
 
 export const DEFAULT_TRIGGER_ID = 'default';
 
@@ -22,26 +21,43 @@ export interface TrayTriggerSnapshot {
   rect: TrayTriggerRect;
   borderRadius: number;
   backgroundColor?: ColorValue;
-  opacity: SharedValue<number>;
+}
+
+export interface TrayTriggerPortalState {
+  hidden: boolean;
+  hostName?: string;
+  reserved?: { width: number; height: number };
 }
 
 export interface RegisteredTrayTrigger {
   token: symbol;
-  opacity: SharedValue<number>;
   capture: () => TrayTriggerSnapshot | null;
 }
 
 export type TrayTriggerRegistry = ReturnType<typeof createTrayTriggerRegistry>;
 
+const IDLE_PORTAL_STATE: TrayTriggerPortalState = { hidden: false };
+
 export function createTrayTriggerRegistry() {
   const entries = new Map<string, RegisteredTrayTrigger[]>();
-  const hiddenListeners = new Set<() => void>();
-  let hiddenToken: symbol | undefined;
+  const listeners = new Set<() => void>();
+  let active: {
+    token: symbol;
+    state: TrayTriggerPortalState;
+  } | null = null;
 
-  function setHidden(next?: symbol) {
-    if (next === hiddenToken) return;
-    hiddenToken = next;
-    hiddenListeners.forEach((listener) => listener());
+  function setActive(next: typeof active) {
+    if (
+      active?.token === next?.token &&
+      active?.state.hidden === next?.state.hidden &&
+      active?.state.hostName === next?.state.hostName &&
+      active?.state.reserved?.width === next?.state.reserved?.width &&
+      active?.state.reserved?.height === next?.state.reserved?.height
+    ) {
+      return;
+    }
+    active = next;
+    listeners.forEach((listener) => listener());
   }
 
   return {
@@ -52,7 +68,7 @@ export function createTrayTriggerRegistry() {
         const remaining = entries.get(id)?.filter((item) => item !== entry);
         if (remaining?.length) entries.set(id, remaining);
         else entries.delete(id);
-        if (hiddenToken === entry.token) setHidden(undefined);
+        if (active?.token === entry.token) setActive(null);
       };
     },
     isRegistered(id: string, token: symbol) {
@@ -66,22 +82,30 @@ export function createTrayTriggerRegistry() {
         : group?.at(-1);
       return entry?.capture() ?? null;
     },
-    hide(id: string, token: symbol) {
+    claim(
+      id: string,
+      token: symbol,
+      hostName?: string,
+      reserved?: { width: number; height: number }
+    ) {
       if (!entries.get(id)?.some((item) => item.token === token)) {
         return undefined;
       }
-      setHidden(token);
+      setActive({
+        token,
+        state: { hidden: true, hostName, reserved },
+      });
       return () => {
-        if (hiddenToken === token) setHidden(undefined);
+        if (active?.token === token) setActive(null);
       };
     },
-    isHidden(token: symbol) {
-      return hiddenToken === token;
+    getPortalState(token: symbol): TrayTriggerPortalState {
+      return active?.token === token ? active.state : IDLE_PORTAL_STATE;
     },
-    subscribeHidden(listener: () => void) {
-      hiddenListeners.add(listener);
+    subscribe(listener: () => void) {
+      listeners.add(listener);
       return () => {
-        hiddenListeners.delete(listener);
+        listeners.delete(listener);
       };
     },
   };

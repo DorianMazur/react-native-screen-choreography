@@ -70,6 +70,8 @@ jest.mock('react-native-keyboard-controller', () => ({
 }));
 jest.mock('react-native-teleport', () => ({
   PortalProvider: ({ children }: { children: React.ReactNode }) => children,
+  Portal: ({ children }: { children: React.ReactNode }) => children,
+  PortalHost: 'PortalHost',
 }));
 jest.mock('../native/NativeTransitionHost', () => ({
   NativeTransitionHost: 'TransitionHost',
@@ -3934,7 +3936,7 @@ function triggerHost(renderer: RenderResult, id?: string) {
     id === undefined
       ? triggers[0]!
       : triggers.find((node) => node.props.id === id)!;
-  return trigger.findByType(Reanimated.default.View);
+  return trigger.findByType(View);
 }
 
 test('Tray.Trigger morphs open after measuring, keeps one live subtree, and morphs back on dismiss', () => {
@@ -4068,9 +4070,9 @@ test('Tray.Trigger morphs open after measuring, keeps one live subtree, and morp
       0
     );
     expect(triggerHost(renderer).props.accessibilityElementsHidden).toBe(false);
-    expect(StyleSheet.flatten(triggerHost(renderer).props.style)?.opacity).toBe(
-      1
-    );
+    expect(
+      StyleSheet.flatten(triggerHost(renderer).props.style)?.opacity
+    ).not.toBe(0);
     expect(mounts).toBe(1);
     expect(
       renderer.getByText('live:1', { includeHiddenElements: true })
@@ -4137,7 +4139,7 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
     );
     expect(
       StyleSheet.flatten(triggerHost(renderer, 'fab').props.style)?.opacity
-    ).toBe(1);
+    ).not.toBe(0);
 
     // Cancelling the drag hides the trigger again and keeps the tray open.
     act(() => sheet(renderer).props.onIndexChange(1));
@@ -4157,7 +4159,7 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
     );
     expect(
       StyleSheet.flatten(triggerHost(renderer, 'fab').props.style)?.opacity
-    ).toBe(1);
+    ).not.toBe(0);
   } finally {
     measureSpy.mockRestore();
   }

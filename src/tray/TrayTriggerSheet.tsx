@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -11,14 +12,16 @@ import {
   BottomSheet,
   type BottomSheetProps,
 } from '@swmansion/react-native-bottom-sheet';
+import { PortalHost } from 'react-native-teleport';
 import Animated, {
+  ReduceMotion,
   cancelAnimation,
   interpolate,
   interpolateColor,
-  useAnimatedReaction,
   useAnimatedStyle,
   useEvent,
   useSharedValue,
+  withSpring,
   type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -30,6 +33,30 @@ import {
   type TrayTriggerRegistry,
   type TrayTriggerSnapshot,
 } from './trigger';
+
+function animateMorphValue(
+  to: 0 | 1,
+  animation: ResolvedTrayAnimation,
+  onComplete: (finished?: boolean) => void
+) {
+  if (animation.type === 'spring') {
+    return withSpring(
+      to,
+      {
+        stiffness: animation.stiffness,
+        damping: animation.damping,
+        mass: 1,
+        // Prevent invisible negative overshoot / sub-pixel tail from holding the
+        // modal overlay open after the card has already returned to the trigger.
+        overshootClamping: to === 0,
+        energyThreshold: to === 0 ? 5e-4 : 5e-5,
+        reduceMotion: ReduceMotion.System,
+      },
+      onComplete
+    );
+  }
+  return animateTrayValue(to, animation, onComplete);
+}
 
 export interface TrayTriggerSheetProps {
   trigger: TrayTriggerSnapshot;
@@ -88,6 +115,9 @@ export function TrayTriggerSheet({
   sheetProps,
   children,
 }: TrayTriggerSheetProps) {
+  const portalScopeId = useId();
+  const portalHostName = `tray-trigger:${portalScopeId}:${session}`;
+
   // Freeze Reduce Motion once enabled for this session so toggling it off
   // while open never strands the sheet at morph progress 0.
   const [motionDisabled, setMotionDisabled] = useState(reducedMotion);
@@ -174,56 +204,31 @@ export function TrayTriggerSheet({
     }
   }, [skipMorph, phase, session, dispatch, morphProgress]);
 
-  // Keep trigger accessibility/pointer-events hidden while the tray owns it,
-  // and always restore live trigger opacity on drag-close or unmount.
-  const triggerHidden =
+  // Claim the single live trigger subtree once measured and teleport it into
+  // the morphing card's PortalHost while active. Release immediately on drag
+  // dismiss, native fallback, or session unmount so it returns to its slot.
+  const claimTrigger =
     (!morphEnabled || hasMeasured) && !isDragClosing && !fallbackNativeClose;
+  const reservedWidth = trigger.rect.width;
+  const reservedHeight = trigger.rect.height;
   useLayoutEffect(() => {
-    if (triggerHidden) {
-      return triggers.hide(trigger.id, trigger.token);
-    }
-    return undefined;
-  }, [triggerHidden, triggers, trigger.id, trigger.token]);
-
-  const triggerOpacity = trigger.opacity;
-  useLayoutEffect(() => {
-    if (isDragClosing || fallbackNativeClose) {
-      triggerOpacity.value = 1;
-    } else if (!isMorphing && (!morphEnabled || hasMeasured)) {
-      triggerOpacity.value = 0;
-    }
+    if (!claimTrigger) return undefined;
+    return triggers.claim(
+      trigger.id,
+      trigger.token,
+      morphEnabled ? portalHostName : undefined,
+      { width: reservedWidth, height: reservedHeight }
+    );
   }, [
-    isDragClosing,
-    fallbackNativeClose,
-    isMorphing,
+    claimTrigger,
+    triggers,
+    trigger.id,
+    trigger.token,
     morphEnabled,
-    hasMeasured,
-    triggerOpacity,
+    portalHostName,
+    reservedWidth,
+    reservedHeight,
   ]);
-
-  useLayoutEffect(
-    () => () => {
-      triggerOpacity.value = 1;
-    },
-    [triggerOpacity]
-  );
-
-  // Drive the live trigger's opacity smoothly on the UI thread during morphs
-  // so the real button dissolves into the expanding card on open and reappears
-  // seamlessly inside the shrinking card on close (zero duplicate mount, zero blink).
-  useAnimatedReaction(
-    () => (isMorphing ? morphProgress.value : -1),
-    (progress) => {
-      if (progress < 0) return;
-      triggerOpacity.value = interpolate(
-        progress,
-        [0.12, 0.28],
-        [1, 0],
-        'clamp'
-      );
-    },
-    [isMorphing, triggerOpacity]
-  );
 
   // Open morph: starts immediately once initial content layout is measured.
   useLayoutEffect(() => {
@@ -239,7 +244,7 @@ export function TrayTriggerSheet({
     sheetDragIndex.value = 1;
     const opId = ++morphOpId.current;
     const ownerSession = session;
-    morphProgress.value = animateTrayValue(
+    morphProgress.value = animateMorphValue(
       1,
       latestAnimation.current,
       (finished) => {
@@ -287,7 +292,7 @@ export function TrayTriggerSheet({
     const opId = ++morphOpId.current;
     activeCloseOp.current = opId;
     const ownerSession = session;
-    morphProgress.value = animateTrayValue(
+    morphProgress.value = animateMorphValue(
       0,
       latestAnimation.current,
       (finished) => {
@@ -394,7 +399,7 @@ export function TrayTriggerSheet({
         height: Math.max(1, fromH + (toH - fromH) * m),
         marginHorizontal: 0,
         marginBottom: 0,
-        opacity: interpolate(clamped, [0, 0.2], [0, 1], 'clamp'),
+        opacity: 1,
         borderRadius: Math.max(
           0,
           triggerRadius + (toRadiusTop - triggerRadius) * m
@@ -419,7 +424,7 @@ export function TrayTriggerSheet({
       height: intrinsic || cardHeight.value < 0 ? 'auto' : cardHeight.value,
       marginHorizontal: settledMargin,
       marginBottom: settledGap,
-      opacity: measuringTrigger ? 0 : 1,
+      opacity: 1,
       borderRadius: toRadiusTop,
       borderBottomLeftRadius: toRadiusBottom,
       borderBottomRightRadius: toRadiusBottom,
@@ -455,6 +460,14 @@ export function TrayTriggerSheet({
     };
   });
 
+  const triggerPortalStyle = useAnimatedStyle(() => ({
+    width: triggerWidth.value,
+    height: triggerHeight.value,
+    opacity: isMorphing
+      ? interpolate(morphProgress.value, [0, 0.25], [1, 0], 'clamp')
+      : 0,
+  }));
+
   const sheetIndex =
     isDragClosing || (phase === 'closing' && (skipMorph || fallbackNativeClose))
       ? 0
@@ -479,41 +492,62 @@ export function TrayTriggerSheet({
         ]}
       />
       {backdrop}
-      <BottomSheet
-        {...sheetProps}
-        index={sheetIndex}
-        animateIn={false}
-        onPositionChange={
-          handlePositionChange as unknown as BottomSheetProps['onPositionChange']
-        }
-        onIndexChange={(next) => {
-          if (next === 1 && (isProgrammaticClosing || fallbackNativeClose)) {
-            cancelMorph();
-            activeCloseOp.current = 0;
-            setFallbackNativeClose(false);
-            setMorphSettled(true);
-            morphProgress.value = 1;
-            setReversalCount((count) => count + 1);
-          }
-          sheetProps.onIndexChange?.(next);
-        }}
+      <View
+        pointerEvents="box-none"
+        style={[
+          StyleSheet.absoluteFill,
+          measuringTrigger && styles.hiddenSheet,
+        ]}
       >
-        <Animated.View
-          pointerEvents="box-none"
-          style={[styles.physicalSlot, slotStyle]}
+        <BottomSheet
+          {...sheetProps}
+          index={sheetIndex}
+          animateIn={false}
+          onPositionChange={
+            handlePositionChange as unknown as BottomSheetProps['onPositionChange']
+          }
+          onIndexChange={(next) => {
+            if (next === 1 && (isProgrammaticClosing || fallbackNativeClose)) {
+              cancelMorph();
+              activeCloseOp.current = 0;
+              setFallbackNativeClose(false);
+              setMorphSettled(true);
+              morphProgress.value = 1;
+              setReversalCount((count) => count + 1);
+            }
+            sheetProps.onIndexChange?.(next);
+          }}
         >
-          <Animated.View style={[styles.card, cardStyle]}>
-            <Animated.View
-              style={[
-                rtl ? styles.rtlContent : styles.ltrContent,
-                contentStyle,
-              ]}
-            >
-              {children}
+          <Animated.View
+            pointerEvents="box-none"
+            style={[styles.physicalSlot, slotStyle]}
+          >
+            <Animated.View style={[styles.card, cardStyle]}>
+              <Animated.View
+                style={[
+                  rtl ? styles.rtlContent : styles.ltrContent,
+                  contentStyle,
+                ]}
+              >
+                {children}
+              </Animated.View>
+              {morphEnabled && (
+                <Animated.View
+                  pointerEvents="none"
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  style={[styles.triggerPortalLayer, triggerPortalStyle]}
+                >
+                  <PortalHost
+                    name={portalHostName}
+                    style={StyleSheet.absoluteFill}
+                  />
+                </Animated.View>
+              )}
             </Animated.View>
           </Animated.View>
-        </Animated.View>
-      </BottomSheet>
+        </BottomSheet>
+      </View>
     </View>
   );
 }
@@ -530,5 +564,13 @@ const styles = StyleSheet.create({
   },
   card: {
     overflow: 'hidden',
+  },
+  triggerPortalLayer: {
+    position: 'absolute',
+    bottom: 0,
+    alignSelf: 'center',
+  },
+  hiddenSheet: {
+    opacity: 0,
   },
 });

@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -26,6 +27,7 @@ import {
   ModalBottomSheet,
   type BottomSheetProps,
 } from '@swmansion/react-native-bottom-sheet';
+import { Portal, PortalProvider } from 'react-native-teleport';
 import Animated, {
   useAnimatedReaction,
   useAnimatedStyle,
@@ -170,7 +172,7 @@ export function createTray<P extends TrayParamList>() {
       throw new Error('Tray.Trigger must be used inside its Tray.Provider.');
     const viewRef = useRef<React.ComponentRef<typeof View> | null>(null);
     const [token] = useState(() => Symbol(id));
-    const triggerOpacity = useSharedValue(1);
+    const portalId = useId();
     const latest = useRef({
       id,
       style,
@@ -182,7 +184,6 @@ export function createTray<P extends TrayParamList>() {
     useLayoutEffect(() => {
       return triggers.register(id, {
         token,
-        opacity: triggerOpacity,
         capture: () => {
           const rect = measureTriggerNode(
             viewRef.current as unknown as MeasurableTriggerNode | null
@@ -201,33 +202,48 @@ export function createTray<P extends TrayParamList>() {
             rect,
             borderRadius: appearance.borderRadius,
             backgroundColor: appearance.backgroundColor,
-            opacity: triggerOpacity,
           };
         },
       });
-    }, [triggers, id, token, triggerOpacity]);
-    const hidden = useSyncExternalStore(
-      triggers.subscribeHidden,
-      () => triggers.isHidden(token),
-      () => false
+    }, [triggers, id, token]);
+    const portalState = useSyncExternalStore(
+      triggers.subscribe,
+      () => triggers.getPortalState(token),
+      () => triggers.getPortalState(token)
     );
-    useLayoutEffect(() => {
-      if (!hidden) triggerOpacity.value = 1;
-    }, [hidden, triggerOpacity]);
-    const triggerOpacityStyle = useAnimatedStyle(() => ({
-      opacity: triggerOpacity.value,
-    }));
+    const { hidden, hostName, reserved } = portalState;
+    const ownStyle = StyleSheet.flatten(style);
+    const fillHeight = ownStyle?.height != null && ownStyle.height !== 'auto';
     return (
-      <Animated.View
+      <View
         ref={viewRef}
         collapsable={false}
-        style={[style, triggerOpacityStyle]}
+        style={[
+          style,
+          reserved && {
+            width: reserved.width,
+            height: reserved.height,
+          },
+          hidden && styles.hiddenTrigger,
+        ]}
         pointerEvents={hidden ? 'none' : undefined}
         accessibilityElementsHidden={hidden}
         importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
       >
-        {children}
-      </Animated.View>
+        <Portal
+          hostName={hostName}
+          name={`tray-trigger-portal:${portalId}`}
+          style={
+            hostName
+              ? styles.teleportedTrigger
+              : fillHeight
+                ? styles.fillHeight
+                : undefined
+          }
+        >
+          {children}
+        </Portal>
+      </View>
     );
   }
 
@@ -380,44 +396,46 @@ export function createTray<P extends TrayParamList>() {
     }, [tray, isPresented, store]);
 
     return (
-      <Context.Provider value={tray}>
-        <StateContext.Provider value={store}>
-          <TriggerContext.Provider value={triggers}>
-            <ScreenContext.Provider value={undefined}>
-              <View
-                style={styles.app}
-                collapsable={false}
-                accessibilityElementsHidden={isPresented}
-                importantForAccessibility={
-                  isPresented ? 'no-hide-descendants' : 'auto'
-                }
-              >
-                {declaration.content}
-              </View>
-              {isPresented && (
-                <NativeOverlay modal>
-                  <TrayChoreography key={state.session}>
-                    <TrayHost
-                      key={state.session}
-                      {...declaration.options}
-                      screens={declaration.screens}
-                      state={state}
-                      dispatch={dispatch}
-                      tray={tray}
-                      trigger={activeTrigger}
-                      triggers={triggers}
-                      screenContext={ScreenContext}
-                      keyboardContext={KeyboardContext}
-                      navigationContext={Context}
-                      bindNavigation={bindNavigation}
-                    />
-                  </TrayChoreography>
-                </NativeOverlay>
-              )}
-            </ScreenContext.Provider>
-          </TriggerContext.Provider>
-        </StateContext.Provider>
-      </Context.Provider>
+      <PortalProvider>
+        <Context.Provider value={tray}>
+          <StateContext.Provider value={store}>
+            <TriggerContext.Provider value={triggers}>
+              <ScreenContext.Provider value={undefined}>
+                <View
+                  style={styles.app}
+                  collapsable={false}
+                  accessibilityElementsHidden={isPresented}
+                  importantForAccessibility={
+                    isPresented ? 'no-hide-descendants' : 'auto'
+                  }
+                >
+                  {declaration.content}
+                </View>
+                {isPresented && (
+                  <NativeOverlay modal>
+                    <TrayChoreography key={state.session}>
+                      <TrayHost
+                        key={state.session}
+                        {...declaration.options}
+                        screens={declaration.screens}
+                        state={state}
+                        dispatch={dispatch}
+                        tray={tray}
+                        trigger={activeTrigger}
+                        triggers={triggers}
+                        screenContext={ScreenContext}
+                        keyboardContext={KeyboardContext}
+                        navigationContext={Context}
+                        bindNavigation={bindNavigation}
+                      />
+                    </TrayChoreography>
+                  </NativeOverlay>
+                )}
+              </ScreenContext.Provider>
+            </TriggerContext.Provider>
+          </StateContext.Provider>
+        </Context.Provider>
+      </PortalProvider>
     );
   }
 
@@ -1543,6 +1561,9 @@ const styles = StyleSheet.create({
   app: { flex: 1 },
   fill: { ...StyleSheet.absoluteFill },
   card: { overflow: 'hidden' },
+  hiddenTrigger: { opacity: 0 },
+  fillHeight: { height: '100%' },
+  teleportedTrigger: { ...StyleSheet.absoluteFill },
   centered: { alignSelf: 'center' },
   headers: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
   handle: {
