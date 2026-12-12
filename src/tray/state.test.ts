@@ -30,8 +30,102 @@ function fixture() {
       params: undefined,
       groupId,
     });
-  return { ...store, state, root, snap, settle, finish, prepare, push };
+  const pick = (groupId?: string) => {
+    const complete = jest.fn();
+    dispatch(
+      {
+        type: 'push',
+        name: 'Recipient',
+        sourceRouteKey: store.getSnapshot().route!.key,
+        params: undefined,
+        groupId,
+      },
+      complete
+    );
+    return complete;
+  };
+  return { ...store, state, root, snap, settle, finish, prepare, push, pick };
 }
+
+test('a queued shared picker waits for both handoffs and can be followed by another pick', () => {
+  const f = fixture();
+  f.settle(1);
+  f.push();
+  const chosen = f.pick('avatar');
+  expect(f.pick()).toHaveBeenCalledWith(undefined);
+  f.finish();
+  f.prepare();
+  f.finish();
+  const key = f.getSnapshot().route!.key;
+  expect(f.resolve(key, 'Alice')).toBe(true);
+  expect(f.resolve(key, 'Duplicate')).toBe(false);
+  expect(f.state().preparation?.groupId).toBe('avatar');
+  f.prepare();
+  const next = f.pick();
+  expect(chosen).not.toHaveBeenCalled();
+  f.finish();
+  expect(chosen.mock.calls).toEqual([['Alice']]);
+  expect(f.resolve(key, 'Stale')).toBe(false);
+  f.finish();
+  f.dispatch({ type: 'replace', name: 'Summary', params: undefined });
+  f.finish();
+  expect(next.mock.calls).toEqual([[undefined]]);
+});
+
+test('nested picks belong to individual route instances and popToRoot cancels both', () => {
+  const f = fixture();
+  f.settle(1);
+  const outer = f.pick();
+  const key = f.getSnapshot().route!.key;
+  f.finish();
+  const inner = f.pick();
+  f.finish();
+  expect(f.resolve(key, 'Hidden')).toBe(false);
+  f.dispatch({ type: 'popToRoot' });
+  f.finish();
+  expect(inner.mock.calls).toEqual([[undefined]]);
+  expect(outer.mock.calls).toEqual([[undefined]]);
+});
+
+test('an interrupted close cancels pending capture without consuming a live picker', () => {
+  const f = fixture();
+  f.settle(1);
+  const cancelled = f.pick('avatar');
+  const stale = f.state().preparation!;
+  f.snap(0);
+  f.snap(1);
+  expect(cancelled.mock.calls).toEqual([[undefined]]);
+  const chosen = f.pick('avatar');
+  f.dispatch({ type: 'prepared', session: f.state().session, id: stale.id });
+  f.prepare();
+  f.finish();
+  const key = f.getSnapshot().route!.key;
+  expect(f.resolve(key, 'Interrupted')).toBe(true);
+  f.snap(0);
+  f.snap(1);
+  expect(chosen).not.toHaveBeenCalled();
+  f.dispatch({ type: 'back' });
+  f.prepare();
+  f.finish();
+  expect(chosen.mock.calls).toEqual([[undefined]]);
+});
+
+test('dismissal clears queued picks and native closure cancels live picks before reopening', () => {
+  const f = fixture();
+  f.settle(1);
+  const live = f.pick();
+  const queued = f.pick();
+  const key = f.getSnapshot().route!.key;
+  f.dispatch({ type: 'dismiss' });
+  expect(queued.mock.calls).toEqual([[undefined]]);
+  expect(live).not.toHaveBeenCalled();
+  f.dispatch({ type: 'present', name: 'Retry', params: undefined });
+  f.settle(0);
+  expect(live.mock.calls).toEqual([[undefined]]);
+  f.settle(1);
+  f.pick();
+  expect(f.resolve(key, 'Stale')).toBe(false);
+});
 
 test('diagnostics observe committed dispatches before subscribers, including rejected stale callbacks', () => {
   const events: string[] = [];

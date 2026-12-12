@@ -11,6 +11,8 @@ Import from `react-native-screen-choreography/tray`. See [Build a dynamic tray](
 
 `createTray<Routes>()` returns `{ Provider, Stack, Screen, Trigger, useTray, useTrayState, useFocusEffect, useKeyboard }`. Call it outside render. Each provider owns an independent stack. `useTray`, `useTrayState`, and `Trigger` find the nearest provider from the same factory; `useFocusEffect` and `useKeyboard` also require one of that provider's screens or custom header components.
 
+To [return a selection](../guide/dynamic-trays.md#return-a-selection), use `createTray<Routes, Results>()`. Map each picker route name to its result type in `Results`. Omit other routes.
+
 Mount the provider in your root layout or around a feature, outside `ChoreographyScreen`. It requires an app-level `KeyboardProvider` from `react-native-keyboard-controller` and manages its own native sheet provider. Present one tray at a time.
 
 ## `TrayProviderProps`
@@ -137,12 +139,18 @@ Returned by `useTray()` and passed to screens and custom headers as `tray`. Acti
 | --------------------------------- | -------------------------------------------------- |
 | `present(name, params, options?)` | Open a fresh root, replacing any current stack.    |
 | `push(name, params, options?)`    | Add a screen, optionally with a shared transition. |
+| `pick(name, params, options?)`    | Push a picker and await its result.                |
+| `resolve(value)`                  | Return the active picker's selection and go Back.  |
 | `replace(name, params)`           | Replace the current screen.                        |
 | `back()`                          | Return to the previous screen; close at the root.  |
 | `popToRoot()`                     | Return to the first screen.                        |
 | `dismiss()`                       | Close the whole tray.                              |
 
-Parameters are optional only when the route type includes `undefined`. Methods return `void`. Navigation dismisses the keyboard without restoring input focus on Back; ignored pushes leave the keyboard alone.
+Parameters are optional only when the route type includes `undefined`. All methods except `pick` return `void`. Navigation dismisses the keyboard without restoring input focus on Back; ignored pushes leave the keyboard alone.
+
+`pick` follows the same rules as `push`, including `groupId` and queued input. Its promise returns `Results[Name] | undefined` after the return transition settles. An ignored request, Back without a selection, removal of the picker, dismissal, or provider unmount returns `undefined`. Invalid screen names or shared groups reject the promise.
+
+Call `resolve` on the `tray` prop of the picker screen or its screen-specific header. Use `TrayScreenProps<Routes, Name, Results>` or `TrayHeaderProps<Routes, Name, Results>` to type those props. Repeated selections, inactive routes and screens opened with ordinary `push` or `present` cannot resolve a pick.
 
 `push` normally accepts requests only while open, with no preparation, transition, or pending navigation; additional pushes are ignored. Inside a screen or custom header, pushes from `useTray()` or the `tray` prop also require that owning route to be current. Actions obtained outside screens apply to the current route.
 
@@ -174,7 +182,7 @@ While open, the trigger hides without collapsing its layout space. Programmatic 
 
 ## `TrayNavigationOptions`
 
-Pass `{ groupId: string }` as the third argument to `push` to animate matching shared elements between the current screen and the pushed screen. The group must be nonempty. Back remembers it automatically; no options are needed on `back()`.
+Pass `{ groupId: string }` as the third argument to `push` or `pick` to animate matching shared elements between the current screen and the pushed screen. The group must be nonempty. Back remembers it automatically; no options are needed on `back()`.
 
 Use `SharedElement` and `SharedElement.Target` from `/core`, with matching IDs and the same transition. See [Share an element between tray screens](../guide/dynamic-trays.md#share-an-element-between-tray-screens).
 

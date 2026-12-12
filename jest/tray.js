@@ -49,10 +49,17 @@ function createStore(config) {
   let nextKey = 0;
   const listeners = new Set();
   const events = [];
+  const picks = new Map();
+  let mounted = true;
 
-  function commit(next) {
+  function commit(next, result) {
     const previous = state.route;
     routes = next;
+    for (const [picker, finish] of picks) {
+      if (routes.includes(picker)) continue;
+      picks.delete(picker);
+      finish(picker === previous ? result : undefined);
+    }
     const route = routes[routes.length - 1];
     state = { route, depth: routes.length, isPresented: !!route };
     const screen = route ?? previous;
@@ -80,6 +87,14 @@ function createStore(config) {
     push(name, params) {
       if (routes.length) commit([...routes, entry(name, params)]);
     },
+    pick(name, params) {
+      if (!mounted || !routes.length) return Promise.resolve(undefined);
+      return new Promise((finish) => {
+        const picker = entry(name, params);
+        picks.set(picker, finish);
+        commit([...routes, picker]);
+      });
+    },
     replace(name, params) {
       if (routes.length) commit([...routes.slice(0, -1), entry(name, params)]);
     },
@@ -95,6 +110,18 @@ function createStore(config) {
   };
   return {
     tray,
+    mount() {
+      mounted = true;
+      return () => {
+        mounted = false;
+        for (const finish of picks.values()) finish(undefined);
+        picks.clear();
+      };
+    },
+    resolve(route, value) {
+      if (state.route === route && picks.has(route))
+        commit(routes.slice(0, -1), value);
+    },
     keyboard: { height: mutable(0), progress: mutable(0), isVisible: false },
     getState: () => state,
     getRoutes: () => routes,
@@ -202,6 +229,12 @@ function createTray() {
           push(...args) {
             if (store.getState().route === route) store.tray.push(...args);
           },
+          pick(...args) {
+            return store.getState().route === route
+              ? store.tray.pick(...args)
+              : Promise.resolve(undefined);
+          },
+          resolve: (value) => store.resolve(route, value),
         },
       }),
       [route, store]
@@ -236,6 +269,7 @@ function createTray() {
       config.current = declaration;
     });
     const [store] = React.useState(() => createStore(config));
+    React.useEffect(() => store.mount(), [store]);
     const routes = React.useSyncExternalStore(
       store.subscribe,
       store.getRoutes,
