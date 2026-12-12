@@ -192,6 +192,29 @@ test('renders one stateful owner, empty targets, and visible companion content',
   expect(card.navigationOptions).toEqual({ duration: 250 });
 });
 
+test('mock targets render direct-entry content only when inferring the group', () => {
+  const { Element } = expo.defineTransition({
+    shared: { photo: { kind: 'bounds' } },
+  });
+  const result = render(
+    <>
+      <Element.Target
+        name="photo"
+        fromSource
+        fallback={<Text>Standalone</Text>}
+      />
+      <core.SharedElement.Target
+        id="photo"
+        fromSource
+        groupId="explicit"
+        fallback={<Text>Explicit</Text>}
+      />
+    </>
+  );
+  expect(result.getByText('Standalone')).toBeTruthy();
+  expect(result.queryByText('Explicit')).toBeNull();
+});
+
 test('the recipe mock launches with the same group and motion as the live pressable', () => {
   const { Element } = core.defineTransition({
     shared: { hero: { kind: 'bounds' } },
