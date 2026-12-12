@@ -81,16 +81,19 @@ export default function Collection() {
 
 ## Declare the destination target
 
+Pass `fallback` to a `fromSource` target so opening `/artwork/sunrise` directly still shows the artwork. Use the URL parameter to load the standalone content. When the collection supplies a shared element, the fallback stays unmounted.
+
 ```tsx
 // src/app/artwork/[id].tsx
-import { useRouter } from 'expo-router';
-import { Button, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Button, Text, View } from 'react-native';
 import {
   SharedElement,
   useChoreographyRouter,
 } from 'react-native-screen-choreography/expo-router';
 
 export default function ArtworkDetail() {
+  const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { back } = useChoreographyRouter(router);
 
@@ -103,13 +106,23 @@ export default function ArtworkDetail() {
         paddingTop: 72,
       }}
     >
-      <Button
-        title="Back"
-        onPress={() => {
-          void back();
-        }}
+      {router.canGoBack() ? (
+        <Button title="Back" onPress={() => void back()} />
+      ) : (
+        <Button title="Collection" onPress={() => router.replace('/')} />
+      )}
+      <SharedElement.Target
+        id="hero"
+        fromSource
+        style={{ height: 380 }}
+        fallback={
+          <View style={{ flex: 1, backgroundColor: '#D4DFBC', padding: 24 }}>
+            <Text style={{ fontSize: 32, textTransform: 'capitalize' }}>
+              {id}
+            </Text>
+          </View>
+        }
       />
-      <SharedElement.Target id="hero" fromSource style={{ height: 380 }} />
     </View>
   );
 }
@@ -120,9 +133,5 @@ The root stack declares `artwork/[id]`, which exactly matches the request's path
 ## Push, navigate, and back
 
 `push(request)` and `navigate(request)` accept the same choreography options and preserve their corresponding Expo Router operation. `back()` requests reverse navigation. See the [navigation reference](../api/navigation.md#usechoreographyrouter) for signatures.
-
-::: warning Design a direct-entry state
-A deep link has no mounted source owner to move. The empty target in this minimal example will therefore have no artwork on a direct entry. Production detail screens should render their normal standalone content when entered without a source transition, based on explicit application state. Do not mount that fallback and a retained owner for the same transition.
-:::
 
 Built-in native swipe progress is not connected automatically. The Expo entry exports [`useInteractiveTransition`](./interactive-back.md) for your own back gesture.

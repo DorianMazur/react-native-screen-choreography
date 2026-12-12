@@ -994,6 +994,72 @@ describe('SharedElement live endpoints', () => {
     }
   });
 
+  test('a direct-entry fallback never mounts while resolving or displaying a shared route', async () => {
+    const groups = new IncomingGroups();
+    const { actions } = makeContexts();
+    const { Element } = defineTransition({
+      shared: { hero: { kind: 'bounds' } },
+    });
+    const mounted = jest.fn();
+    function Standalone() {
+      useEffect(mounted, []);
+      return <View testID="standalone" />;
+    }
+    const render = (
+      instanceId: string,
+      pendingTargetScreenId: string | null,
+      groupId?: string
+    ) => (
+      <IncomingGroupsContext.Provider value={groups}>
+        <ChoreographyActionsContext.Provider value={actions}>
+          <ChoreographyContext.Provider
+            value={{ ...choreography(null), pendingTargetScreenId }}
+          >
+            <ChoreographyScreenBase screenId="Detail" instanceId={instanceId}>
+              <Element.Target
+                name="hero"
+                fromSource
+                groupId={groupId}
+                fallback={<Standalone />}
+              />
+            </ChoreographyScreenBase>
+          </ChoreographyContext.Provider>
+        </ChoreographyActionsContext.Provider>
+      </IncomingGroupsContext.Provider>
+    );
+    const tree = renderComponent(render('detail-first', 'Detail'));
+    try {
+      await act(async () =>
+        tree.rerender(render('detail-first', 'detail-first'))
+      );
+      expect(actions.registerElement).not.toHaveBeenCalled();
+      await act(async () => {
+        groups.bind('detail-first', 'sunrise');
+      });
+      await act(async () => tree.rerender(render('detail-first', null)));
+      expect(mounted).not.toHaveBeenCalled();
+      expect(tree.UNSAFE_root.findByType(PortalHost).props.name).toBe(
+        getLiveDestinationHostName('detail-first', 'hero', 'sunrise')
+      );
+
+      // Another visit to the same route name can arrive through a deep link.
+      await act(async () => tree.rerender(render('detail-second', null)));
+      expect(tree.getByTestId('standalone')).toBeTruthy();
+      expect(tree.UNSAFE_root.findAllByType(PortalHost)).toHaveLength(0);
+      expect(actions.registerElement).toHaveBeenCalledTimes(1);
+
+      await act(async () =>
+        tree.rerender(render('detail-second', null, 'explicit'))
+      );
+      expect(tree.queryByTestId('standalone')).toBeNull();
+      expect(tree.UNSAFE_root.findByType(PortalHost).props.name).toBe(
+        getLiveDestinationHostName('detail-second', 'hero', 'explicit')
+      );
+    } finally {
+      await act(async () => tree.unmount());
+    }
+  });
+
   test('fromSource registers only the resolved route and preserves its registration across prop updates', async () => {
     const groups = new IncomingGroups();
     const { actions } = makeContexts();

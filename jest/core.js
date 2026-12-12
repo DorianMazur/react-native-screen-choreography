@@ -80,11 +80,21 @@ SharedElement.Pressable = function PressableOwner({
   );
 };
 
-SharedElement.Target = function Target({ style, hostStyle }) {
+SharedElement.Target = function Target({
+  style,
+  hostStyle,
+  fromSource,
+  groupId,
+  fallback,
+}) {
   return React.createElement(
     View,
     { style },
-    React.createElement(View, { style: hostStyle })
+    React.createElement(
+      View,
+      { style: hostStyle },
+      fromSource && groupId === undefined ? fallback : null
+    )
   );
 };
 

@@ -23,7 +23,7 @@ Check these connections in order:
 
 For Expo Router, an explicit `targetScreenId` must match the destination wrapper's `screenId`. For React Navigation, use a `screenId` matching the route name.
 
-When a deep link opens the destination without a source owner, render fallback content there. An empty target alone does not create content.
+For a deep link, use [`fromSource` with `fallback`](./expo-router.md#declare-the-destination-target) on the target and omit `groupId` so the destination can show standalone content.
 
 If the source screen freezes on blur, its shared element can become unavailable during forward preparation or when Back tries to return to it. Set `freezeOnBlur: false` on the screen that the navigator freezes to keep its endpoint available.
 

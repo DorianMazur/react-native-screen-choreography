@@ -38,6 +38,7 @@ import {
   PreparingSessionContext,
 } from '../core/ChoreographyContext';
 import { IncomingGroupsContext } from '../core/incomingGroups';
+import { ChoreographyProgressContext } from '../core/ChoreographyProgressContext';
 import { useScreenId } from '../core/screenIdContext';
 import {
   getLiveContentMarkerId,
@@ -74,6 +75,8 @@ export type SharedElementPressableProps = SharedElementProps &
 export interface SharedElementTargetProps {
   /** Receive the group carried to this route by forward navigation. */
   fromSource?: boolean;
+  /** Standalone content for direct entry with fromSource and no explicit groupId. */
+  fallback?: ReactNode;
   id: string;
   groupId?: string;
   /** Reuse the owner's factory result for consistent forward and back motion. */
@@ -550,10 +553,21 @@ const LiveSharedElementContent = memo(function LiveSharedElementContent({
 // Explicit targets have no dependency on incoming navigation requests.
 const skipSubscription = () => () => {};
 
+function DirectEntryFallback({
+  fallback,
+  hostStyle,
+}: Pick<SharedElementTargetProps, 'fallback' | 'hostStyle'>) {
+  // The destination can mount before the navigator resolves its route key.
+  const screen = useContext(ChoreographyProgressContext);
+  if (screen?.isPendingTarget) return null;
+  return <View style={[styles.liveHost, hostStyle]}>{fallback}</View>;
+}
+
 function LiveSharedElementTarget({
   id,
   groupId: explicitGroup,
   fromSource,
+  fallback,
   style,
   transition = defaultTransition,
   hostStyle,
@@ -571,8 +585,15 @@ function LiveSharedElementTarget({
   );
   if (inferGroup && !incomingGroups)
     throw new Error('fromSource requires a ChoreographyProvider.');
-  // Reserve the layout on direct entry and before the router resolves the key.
-  if (inferGroup && groupId === undefined) return <View style={style} />;
+  if (inferGroup && groupId === undefined) {
+    return (
+      <View style={style}>
+        {fallback != null && (
+          <DirectEntryFallback fallback={fallback} hostStyle={hostStyle} />
+        )}
+      </View>
+    );
+  }
   return (
     <SharedElementRegistration
       id={id}
