@@ -1,4 +1,4 @@
-import { useContext } from 'react';
+import { useContext, useLayoutEffect } from 'react';
 import {
   act,
   render as renderComponent,
@@ -62,7 +62,15 @@ const fabric = globalThis as typeof globalThis & {
   __screenChoreographyRequestFabricLayout?: jest.Mock;
   __screenChoreographySubscribeFabricMount?: jest.Mock;
 };
-const transition = makeTransition({ renderer: ({ children }) => children });
+const overlayCommit = jest.fn();
+const transition = makeTransition({
+  renderer: function Card({ children, direction, target }) {
+    useLayoutEffect(() => {
+      overlayCommit(direction, target.metrics.pageX);
+    });
+    return children;
+  },
+});
 const originalOS = Platform.OS;
 let tree: RenderResult;
 let ctx: ChoreographyContextType;
@@ -138,6 +146,7 @@ beforeEach(async () => {
   attachment.hostsReportAttachment = false;
   jest.mocked(useReducedMotion).mockReturnValue(false);
   onEnd.mockReset();
+  overlayCommit.mockClear();
   const tags = new WeakMap<object, number>();
   let nextTag = 0;
   jest
@@ -290,6 +299,12 @@ test('screens calling navigation and gesture hooks directly skip session renders
     router: ['mount'],
     gesture: ['mount'],
   });
+  // Only new sessions and the Fabric layout change require renderer work.
+  expect(overlayCommit.mock.calls).toEqual([
+    ['forward', 10],
+    ['forward', 25],
+    ['backward', 25],
+  ]);
 });
 
 test.each(['complete', 'cancel'] as const)(
@@ -320,9 +335,16 @@ test.each(['complete', 'cancel'] as const)(
       )[0]
     ).toBe(overlayHosts[0]);
     const retained =
-      tree.UNSAFE_root.findByType(TransitionOverlay).props.session;
-    expect(retained.pairs[0].source).toEqual({ screenId: 'list' });
-    expect(retained.pairs[0].target).toEqual({ screenId: 'detail' });
+      tree.UNSAFE_root.findByType(TransitionOverlay).props.presentation;
+    expect(retained).not.toHaveProperty('presentation');
+    expect(retained.pairs[0].source).toEqual({
+      screenId: 'list',
+      metrics: session.pairs[0]!.sourceMetrics,
+    });
+    expect(retained.pairs[0].target).toEqual({
+      screenId: 'detail',
+      metrics: session.pairs[0]!.targetMetrics,
+    });
     if (outcome === 'complete') expect(destination()).toContain('destination');
     else expect(destination()).toBeUndefined();
     expect(await start()).toBeNull();
@@ -400,6 +422,10 @@ test.each(['reduced-motion', 'missing-pairs', 'ios'] as const)(
       ctx.unregisterElement('card', 'detail', 'group');
     if (mode === 'ios') Platform.OS = 'ios';
     const session = await start();
+    if (mode === 'reduced-motion') {
+      expect(overlayCommit).not.toHaveBeenCalled();
+      expect(ctx.isOverlayPresented!(session.id)).toBe(true);
+    }
     if (mode === 'missing-pairs') expect(session).toBeNull();
     else await act(async () => ctx.completeTransition(session.id));
     expect(ctx.overlayHandoffSessionId).toBeNull();
@@ -445,6 +471,7 @@ test.each(['ios', 'android'] as const)(
         ['preview', 'detail', 'backward'],
         ['detail', 'list', 'backward'],
       ] as const) {
+        overlayCommit.mockClear();
         const resting = destination();
         let pending!: ReturnType<typeof ctx.startTransition>;
         await act(async () => {
@@ -486,6 +513,7 @@ test.each(['ios', 'android'] as const)(
           await settle();
         }
         expect(ctx.navigationController.isNavigationLocked()).toBe(false);
+        expect(overlayCommit.mock.calls).toEqual([[direction, 10]]);
         previousId = id;
       }
     } finally {
