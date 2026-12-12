@@ -179,7 +179,9 @@ An empty receiving host with measurable bounds. It does **not** accept children.
 
 `SharedElementTargetProps` is exported. It shares `id`, `groupId`, `transition`, `style`, and `metadata` with the owner. Its additional `hostStyle?: StyleProp<ViewStyle>` adjusts the receiving host independently of the measured wrapper. The host defaults to absolute fill.
 
-Set `fromSource` to receive the group from the navigation that opened this route. The binding belongs to that route instance for its lifetime, including Back. An explicit `groupId` takes precedence. On direct entry a `fromSource` target reserves its layout and has no owner to display.
+Set `fromSource` to receive the group from the navigation that opened this route. The binding belongs to that route instance for its lifetime, including Back.
+
+On direct entry, a `fromSource` target reserves its layout. Pass `fallback` (a React node) to show standalone content inside those bounds. This also works on `Element.Target` from `defineTransition`. The fallback stays unmounted while navigation resolves the route and whenever the route has an incoming group, even if an owner is missing. An explicit `groupId` takes precedence and disables the fallback.
 
 Give an empty target explicit dimensions or another nonzero layout constraint. Keep one owner mounted and use empty targets on later screens; do not duplicate the content on the destination.
 
