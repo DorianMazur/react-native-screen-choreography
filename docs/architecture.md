@@ -126,10 +126,14 @@ finite, nonempty geometry.
 Before navigation, the coordinator captures source geometry for that navigation.
 This preserves the departing bounds if native-stack detaches the screen. The
 capture is tied to native node identity and consumed by the next preparation.
-On Android, a tray can receive its most recently mounted source batch after a
-new commit if the screen and endpoint identities and bounds still match.
 When no source capture is available, preparation reads source and target
 together from one mounted root.
+
+On Android, an unrelated commit can arrive before JavaScript reads the layout.
+For both screens and trays, preparation can use the request's last completed
+mount if every screen and element still has the same native identity and all
+requested bounds match the newer commit exactly. A changed layout waits for
+a fresh mount.
 
 Both transition directions wait for screen readiness and matching
 registrations, freeze presentations, and issue one native request. A ready

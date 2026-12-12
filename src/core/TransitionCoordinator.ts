@@ -69,6 +69,8 @@ export class TransitionCoordinator {
       isScreenReady: (screenId: string) => boolean;
       /** Hold sessions in `preparing` until the native host reports attachment. */
       waitsForAttachment?: boolean;
+      /** A newer commit may leave all endpoints of the last completed mount unchanged. */
+      acceptMatchingMount?: boolean;
       screenGeometry?: ScreenGeometry;
     }
   ) {
@@ -275,6 +277,7 @@ export class TransitionCoordinator {
           this.sourceCaptureGeneration === captureGeneration &&
           this.elementsAreCurrent(elements),
         cancellers: this.preparationCancellers,
+        acceptMatchingMount: this.nativeReadiness?.acceptMatchingMount,
         ...options,
       }),
       elements
@@ -558,6 +561,7 @@ export class TransitionCoordinator {
       entries,
       isCurrent,
       cancellers: this.preparationCancellers,
+      acceptMatchingMount: this.nativeReadiness?.acceptMatchingMount,
       onFailure: config.trace
         ? (details) => endCapture({ ...details, ready: false })
         : undefined,

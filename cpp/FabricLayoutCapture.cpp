@@ -350,7 +350,7 @@ class MountedLayouts final : public UIManagerMountHook, public std::enable_share
   }
 
   jsi::Value readNativeCapture(jsi::Runtime &runtime, const std::shared_ptr<NativeCaptureRequest> &request,
-      bool mountedSource = false) {
+      bool matchingMount = false) {
     if (invalidated_.load()) return jsi::Value::null();
     RootShadowNode::Shared root;
     std::vector<CapturedFrame> frames;
@@ -366,7 +366,7 @@ class MountedLayouts final : public UIManagerMountHook, public std::enable_share
       frames = request->frames;
       capturedRevision = request->capturedRevision;
     }
-    if (!mountedSource && !isCurrent(root)) {
+    if (!matchingMount && !isCurrent(root)) {
       std::lock_guard lock(request->mutex);
       request->lastReadMiss = "root-not-current";
       return jsi::Value::null();
@@ -381,18 +381,18 @@ class MountedLayouts final : public UIManagerMountHook, public std::enable_share
       item.setProperty(runtime, "height", frame.height);
       result.setValueAtIndex(runtime, i, std::move(item));
     }
-    // A tray source is frozen before navigation. An unrelated commit can advance
-    // the root between the mount hook and JS delivery. Return only the numeric
-    // batch from that completed mount, after checking its identities and bounds.
+    // An unrelated commit can advance the root between the mount hook and JS
+    // delivery. Only use the last completed batch when every requested screen
+    // and element still matches. Never take geometry from the pending commit.
     if (invalidated_.load() ||
-        (mountedSource ? !validateNativeCapture(request, &frames) : !isCurrent(root))) {
+        (matchingMount ? !validateNativeCapture(request, &frames) : !isCurrent(root))) {
       std::lock_guard lock(request->mutex);
-      request->lastReadMiss = mountedSource ? "source-changed" : "commit-during-read";
+      request->lastReadMiss = matchingMount ? "layout-changed" : "commit-during-read";
       return jsi::Value::null();
     }
     {
       std::lock_guard lock(request->mutex);
-      if (mountedSource) {
+      if (matchingMount) {
         std::lock_guard observedLock(mutex_);
         const auto observed = roots_.find(request->surface);
         if (observed == roots_.end() || observed->second.lock() != root || request->frames.empty() ||
@@ -406,7 +406,7 @@ class MountedLayouts final : public UIManagerMountHook, public std::enable_share
   }
 
   bool validateNativeCapture(const std::shared_ptr<NativeCaptureRequest> &request,
-      const std::vector<CapturedFrame> *sourceFrames = nullptr) const {
+      const std::vector<CapturedFrame> *mountedFrames = nullptr) const {
     if (invalidated_.load()) return false;
     {
       std::lock_guard lock(request->mutex);
@@ -430,10 +430,10 @@ class MountedLayouts final : public UIManagerMountHook, public std::enable_share
           const auto node = screen ? find(*screen, request->tags[i]) : nullptr;
           if (!screen || !node || &screen->getFamily() != expectedScreen.get() ||
               &node->getFamily() != expectedNode.get()) return;
-          if (sourceFrames) {
+          if (mountedFrames) {
             const auto screenMetrics = LayoutableShadowNode::computeRelativeLayoutMetrics(screen->getFamily(), *root, {});
             const auto metrics = LayoutableShadowNode::computeRelativeLayoutMetrics(node->getFamily(), *root, {});
-            const auto &frame = (*sourceFrames)[i];
+            const auto &frame = (*mountedFrames)[i];
             if (!valid(screenMetrics) || !valid(metrics) ||
                 metrics.frame.origin.x != frame.pageX || metrics.frame.origin.y != frame.pageY ||
                 metrics.frame.size.width != frame.width || metrics.frame.size.height != frame.height) return;
@@ -441,9 +441,9 @@ class MountedLayouts final : public UIManagerMountHook, public std::enable_share
         }
         // If a third revision is being mounted, matching the latest commit
         // alone does not establish which geometry is about to be displayed.
-        if (sourceFrames && tree.getMountingCoordinator()->getBaseRevision().rootShadowNode != root) return;
+        if (mountedFrames && tree.getMountingCoordinator()->getBaseRevision().rootShadowNode != root) return;
         advanced = tree.getCurrentRevision().rootShadowNode != root;
-        matches = !sourceFrames || !advanced;
+        matches = !mountedFrames || !advanced;
       });
       if (!advanced) break;
     }
