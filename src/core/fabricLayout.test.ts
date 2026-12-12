@@ -153,7 +153,7 @@ test('returns an already mounted native batch synchronously and releases waiters
   expect(unsubscribe).toHaveBeenCalledTimes(1);
   expect(jest.getTimerCount()).toBe(0);
 });
-test('only an opted-in source can consume matching mounted geometry across a commit', async () => {
+test('only opted-in requests can consume matching mounted geometry across a commit', async () => {
   let matches = false;
   reader.mockImplementation((mode?: boolean | string) => {
     if (mode === true) return true;
@@ -167,7 +167,7 @@ test('only an opted-in source can consume matching mounted geometry across a com
   };
   const source = requestFabricLayout({
     ...request,
-    acceptMatchingMountedSource: true,
+    acceptMatchingMount: true,
     onResult,
   });
   notifyMount();
@@ -183,10 +183,10 @@ test('only an opted-in source can consume matching mounted geometry across a com
     })
   );
   reader.mockClear();
-  const target = requestFabricLayout(request);
+  const strict = requestFabricLayout(request);
   notifyMount();
   await jest.runAllTimersAsync();
-  expect(await target).toBeNull();
+  expect(await strict).toBeNull();
   expect(reader).not.toHaveBeenCalledWith('mounted-source');
 });
 test('a capture timeout reports native state before cancellation, even if the observer throws', async () => {

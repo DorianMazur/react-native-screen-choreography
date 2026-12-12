@@ -9,7 +9,6 @@ import React, {
   useState,
 } from 'react';
 import { useSharedValue } from 'react-native-reanimated';
-import { Platform } from 'react-native';
 import { ChoreographyProvider } from '../components/ChoreographyProvider';
 import { ChoreographyContext } from '../core/ChoreographyContext';
 import {
@@ -136,7 +135,6 @@ export function useTraySharedTransition({
     };
     ctx
       .captureSourceGroup(preparation.groupId, screenId(preparation.from), {
-        acceptMatchingMountedSource: Platform.OS === 'android',
         onResult: endCapture
           ? (details) => {
               captureDetails = details;

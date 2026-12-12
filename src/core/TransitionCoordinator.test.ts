@@ -572,6 +572,46 @@ test('maps one mounted batch to tray coordinates and freezes the captured source
   );
 });
 
+test('starts a tray return as soon as the mounted destination and its screen frame match', async () => {
+  coordinator.dispose();
+  coordinator = new TransitionCoordinator(registry, { value: 0 } as any, {
+    getScreenRef: (id) => screenRefs.get(id),
+    isScreenReady: () => true,
+    screenGeometry: () => ({ x: 0, y: 0 }),
+    acceptMatchingMount: true,
+  });
+  layouts.set(100, { pageX: 0, pageY: 0, width: 300, height: 600 });
+  register('list', sourceMetrics);
+  register('detail', targetMetrics);
+  await coordinator.captureSourceGroup('group', 'list');
+
+  // A new commit precedes each JS notification. The native reader can only
+  // confirm the last completed batch once both the endpoint and tray match.
+  let matching = false;
+  globals.__screenChoreographyRequestFabricLayout!.mockImplementation(
+    (screens, tags) => (mode?: boolean | string) => {
+      if (mode === true) return true;
+      if (mode !== 'mounted-source' || !matching) return null;
+      return capture(screens, tags);
+    }
+  );
+  layouts.set(200, { pageX: 0, pageY: 20, width: 300, height: 600 });
+  const pending = coordinator.startTransition({
+    ...config,
+    direction: 'backward',
+  });
+  mountListeners.forEach((notify) => notify());
+  expect(coordinator.getActiveSession()?.state).toBe('measuring');
+  matching = true;
+  [...mountListeners].forEach((notify) => notify());
+  const session = await pending;
+  expect(session?.pairs[0]?.targetMetrics).toEqual({
+    ...targetMetrics,
+    pageY: -20,
+  });
+  expect(session?.state).toBe('active');
+});
+
 test('rejects a tray destination without a finite origin', async () => {
   coordinator.dispose();
   coordinator = new TransitionCoordinator(registry, { value: 0 } as any, {

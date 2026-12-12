@@ -287,6 +287,7 @@ export function ChoreographyProvider({
         isScreenReady: (screenId) =>
           screenReadinessRef.current.isReady(screenId),
         waitsForAttachment: hostsReportAttachment,
+        acceptMatchingMount: Platform.OS === 'android',
         screenGeometry,
       }
     );

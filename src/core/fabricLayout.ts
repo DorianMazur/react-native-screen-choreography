@@ -126,11 +126,11 @@ type CaptureDiagnosticsObserver = (
 ) => void;
 
 export interface SourceCaptureOptions {
-  acceptMatchingMountedSource?: boolean;
   onResult?: CaptureDiagnosticsObserver;
 }
 
 interface FabricLayoutRequest extends SourceCaptureOptions {
+  acceptMatchingMount?: boolean;
   entries: FabricLayoutEntry[];
   isCurrent: () => boolean;
   cancellers: Set<() => void>;
@@ -152,7 +152,7 @@ export function prepareFabricLayout({
   timeoutMs = 1000,
   onFailure,
   onResult,
-  acceptMatchingMountedSource = false,
+  acceptMatchingMount = false,
 }: FabricLayoutRequest):
   | NativeLayoutSnapshot
   | null
@@ -170,7 +170,7 @@ export function prepareFabricLayout({
     let settled = false;
     let readAt: 'initial' | 'mount' | 'deadline' = 'initial';
     let notifications = 0;
-    let usedMountedSource = false;
+    let usedMatchingMount = false;
     const cleanup = (cancelNative = true) => {
       settled = true;
       if (deadline !== undefined) clearTimeout(deadline);
@@ -199,7 +199,7 @@ export function prepareFabricLayout({
             ready: snapshot !== null,
             readAt,
             notifications,
-            usedMountedSource,
+            usedMountedSource: usedMatchingMount,
             ...(snapshot ? {} : { reason }),
           });
         } catch {
@@ -257,9 +257,11 @@ export function prepareFabricLayout({
             return;
           }
           let batch = reader();
-          if (batch === null && acceptMatchingMountedSource) {
+          if (batch === null && acceptMatchingMount) {
+            // Keep the native selector used by existing Android builds. It checks
+            // every entry in this request, including the tray's screen frame.
             batch = reader('mounted-source');
-            usedMountedSource = batch != null;
+            usedMatchingMount = batch != null;
           }
           if (batch === null) return;
           if (
