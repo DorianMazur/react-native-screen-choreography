@@ -1004,6 +1004,7 @@ export function ChoreographyProvider({
                   active={Boolean(isOverlayActive && overlaySession)}
                 >
                   <NativeTransitionHost
+                    inlinePresentation={screenGeometry !== undefined}
                     returnTargetScreenId={
                       overlaySession?.direction === 'backward'
                         ? overlaySession.targetScreenId

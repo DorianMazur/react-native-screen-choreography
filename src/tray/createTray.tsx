@@ -13,7 +13,6 @@ import React, {
 } from 'react';
 import {
   AccessibilityInfo,
-  BackHandler,
   Keyboard,
   Pressable,
   StyleSheet,
@@ -37,7 +36,6 @@ import Animated, {
 } from 'react-native-reanimated';
 import type { SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { NativeOverlay } from '../native/NativeOverlay';
 import { ChoreographyActionsContext } from '../core/ChoreographyContext';
 import { ScreenIdContext } from '../core/screenIdContext';
 import { ChoreographyProgressProvider } from '../core/ChoreographyProgressContext';
@@ -51,6 +49,7 @@ import { useTrayKeyboard } from './useTrayKeyboard';
 import { TrayTriggerSheet } from './TrayTriggerSheet';
 import { useTrayNativeSheet } from './useTrayNativeSheet';
 import { useTrayFocusEffect } from './useTrayFocusEffect';
+import { TrayLayer } from './TrayLayer';
 import { TrayHeaderLayer } from './TrayHeaderLayer';
 import { animateTrayValue } from './animation';
 import type { ResolvedTrayAnimation } from './animation';
@@ -381,19 +380,14 @@ export function createTray<P extends TrayParamList>() {
       }
     });
 
-    useEffect(() => {
-      if (!isPresented) return;
-      const listener = BackHandler.addEventListener('hardwareBackPress', () => {
-        if (Keyboard.isVisible()) Keyboard.dismiss();
-        else if (
-          !lifecycleCallbacks.current.dismissDisabled ||
-          store.getStackSnapshot().entries.length > 1
-        )
-          tray.back();
-        return true;
-      });
-      return () => listener.remove();
-    }, [tray, isPresented, store]);
+    const handleBack = useCallback(() => {
+      if (Keyboard.isVisible()) Keyboard.dismiss();
+      else if (
+        !lifecycleCallbacks.current.dismissDisabled ||
+        store.getStackSnapshot().entries.length > 1
+      )
+        tray.back();
+    }, [tray, store]);
 
     return (
       <PortalProvider>
@@ -401,36 +395,37 @@ export function createTray<P extends TrayParamList>() {
           <StateContext.Provider value={store}>
             <TriggerContext.Provider value={triggers}>
               <ScreenContext.Provider value={undefined}>
-                <View
-                  style={styles.app}
-                  collapsable={false}
-                  accessibilityElementsHidden={isPresented}
-                  importantForAccessibility={
-                    isPresented ? 'no-hide-descendants' : 'auto'
-                  }
-                >
-                  {declaration.content}
+                <View style={styles.app} collapsable={false}>
+                  <View
+                    style={styles.app}
+                    collapsable={false}
+                    accessibilityElementsHidden={isPresented}
+                    importantForAccessibility={
+                      isPresented ? 'no-hide-descendants' : 'auto'
+                    }
+                  >
+                    {declaration.content}
+                  </View>
+                  {isPresented && (
+                    <TrayLayer key={state.session} onBack={handleBack}>
+                      <TrayChoreography>
+                        <TrayHost
+                          {...declaration.options}
+                          screens={declaration.screens}
+                          state={state}
+                          dispatch={dispatch}
+                          tray={tray}
+                          trigger={activeTrigger}
+                          triggers={triggers}
+                          screenContext={ScreenContext}
+                          keyboardContext={KeyboardContext}
+                          navigationContext={Context}
+                          bindNavigation={bindNavigation}
+                        />
+                      </TrayChoreography>
+                    </TrayLayer>
+                  )}
                 </View>
-                {isPresented && (
-                  <NativeOverlay modal>
-                    <TrayChoreography key={state.session}>
-                      <TrayHost
-                        key={state.session}
-                        {...declaration.options}
-                        screens={declaration.screens}
-                        state={state}
-                        dispatch={dispatch}
-                        tray={tray}
-                        trigger={activeTrigger}
-                        triggers={triggers}
-                        screenContext={ScreenContext}
-                        keyboardContext={KeyboardContext}
-                        navigationContext={Context}
-                        bindNavigation={bindNavigation}
-                      />
-                    </TrayChoreography>
-                  </NativeOverlay>
-                )}
               </ScreenContext.Provider>
             </TriggerContext.Provider>
           </StateContext.Provider>
@@ -489,7 +484,9 @@ function TrayHost<P extends TrayParamList>({
   navigationContext: React.Context<TrayNavigation<P> | null>;
   bindNavigation: (key: string) => TrayNavigation<P>;
 }) {
-  const { height, width } = useWindowDimensions();
+  const windowSize = useWindowDimensions();
+  const [viewport, setViewport] = useState<{ width: number; height: number }>();
+  const { height, width } = viewport ?? windowSize;
   const DiagnosticObserver = useContext(TrayDiagnosticsContext)?.Observer;
   const keyboard = useTrayKeyboard();
   const nativeSheet = useTrayNativeSheet();
@@ -1096,7 +1093,18 @@ function TrayHost<P extends TrayParamList>({
       <View
         style={styles.fill}
         pointerEvents="box-none"
-        accessibilityViewIsModal
+        onLayout={({ nativeEvent: { layout } }) => {
+          // A detached screen may briefly have no layout. Keep the last
+          // usable bounds so a retained page doesn't collapse or reset.
+          if (
+            layout.width > 0 &&
+            layout.height > 0 &&
+            (layout.width !== viewport?.width ||
+              layout.height !== viewport?.height)
+          ) {
+            setViewport({ width: layout.width, height: layout.height });
+          }
+        }}
         onAccessibilityEscape={() => {
           if (canGoBack || !dismissDisabled) tray.back();
         }}

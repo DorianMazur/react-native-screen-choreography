@@ -14,6 +14,9 @@ import com.facebook.react.uimanager.PointerEvents
 import com.facebook.react.views.view.ReactViewGroup
 
 class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
+  var inlinePresentation = false
+  var onBackEligibilityChange: ((Boolean) -> Unit)? = null
+  private var backEligible = false
   var onPresentationReady: ((Double, String, String) -> Unit)? = null
   var preparedAtMs = -1.0
     private set
@@ -48,6 +51,7 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
   private var dismissing = false
   private val mainHandler = Handler(Looper.getMainLooper())
   private val contentReadiness = ViewTreeObserver.OnPreDrawListener {
+    if (foregroundLayer && inlinePresentation) updateBackEligibility(canHandleBack())
     acknowledgeSettlementIfReady()
     if (settlementAcknowledged) return@OnPreDrawListener true
     // Hosts mount empty and hidden; report them in the first traversal that lays
@@ -320,6 +324,25 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
     return false
   }
 
+  // Native stacks detach covered screens or block descendant focus when the
+  // next screen is translucent. Neither case unmounts the React Back handler.
+  private fun canHandleBack(): Boolean {
+    var ancestor: View? = this
+    while (ancestor != null) {
+      if (ancestor.visibility != View.VISIBLE ||
+        (ancestor is ViewGroup && ancestor.descendantFocusability == ViewGroup.FOCUS_BLOCK_DESCENDANTS)
+      ) return false
+      ancestor = ancestor.parent as? View
+    }
+    return isAttachedToWindow
+  }
+
+  private fun updateBackEligibility(eligible: Boolean) {
+    if (backEligible == eligible) return
+    backEligible = eligible
+    onBackEligibilityChange?.invoke(eligible)
+  }
+
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     viewTreeObserver.addOnPreDrawListener(contentReadiness)
@@ -330,6 +353,7 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
   }
 
   override fun onDetachedFromWindow() {
+    updateBackEligibility(false)
     if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(contentReadiness)
     super.onDetachedFromWindow()
     cancelPresentationReady()

@@ -31,6 +31,7 @@ const AnimatedHost = Animated.createAnimatedComponent(
 
 interface NativeTransitionHostProps {
   active: boolean;
+  inlinePresentation?: boolean;
   returnTargetScreenId?: string;
   reverseHandoff?: SharedValue<ReverseHandoffState | null>;
   gestureEngaged?: boolean;
@@ -52,6 +53,7 @@ interface NativeTransitionHostProps {
 
 export function NativeTransitionHost({
   active,
+  inlinePresentation = false,
   returnTargetScreenId,
   reverseHandoff,
   gestureEngaged = false,
@@ -253,6 +255,7 @@ export function NativeTransitionHost({
   return (
     <AnimatedHost
       ref={hostRef}
+      inlinePresentation={inlinePresentation}
       active={active && Boolean(presentation || settlementSessionId)}
       sessionId={sessionId}
       expectedHostNames={presentation?.hostNames}
@@ -261,7 +264,7 @@ export function NativeTransitionHost({
       collapsable={false}
       pointerEvents="none"
       style={
-        Platform.OS === 'ios'
+        Platform.OS === 'ios' && !inlinePresentation
           ? [styles.windowHost, { width, height }]
           : styles.host
       }
