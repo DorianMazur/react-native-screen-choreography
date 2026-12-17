@@ -2,6 +2,8 @@ package com.screenchoreography
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -14,7 +16,6 @@ import com.facebook.react.uimanager.PointerEvents
 import com.facebook.react.views.view.ReactViewGroup
 
 class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
-  var inlinePresentation = false
   var onBackEligibilityChange: ((Boolean) -> Unit)? = null
   private var backEligible = false
   var onPresentationReady: ((Double, String, String) -> Unit)? = null
@@ -31,6 +32,9 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
 
   private var active = false
   private var foregroundLayer = false
+  private var inlinePresentation = false
+  // The tray's shared-transition host is also inline, but only the sheet owns input.
+  private val isTrayLayer get() = foregroundLayer && inlinePresentation
   private var reactActive = false
   private var prepared = false
   private var attachmentAcknowledged = false
@@ -51,7 +55,7 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
   private var dismissing = false
   private val mainHandler = Handler(Looper.getMainLooper())
   private val contentReadiness = ViewTreeObserver.OnPreDrawListener {
-    if (foregroundLayer && inlinePresentation) updateBackEligibility(canHandleBack())
+    if (isTrayLayer) updateBackEligibility(canHandleBack())
     acknowledgeSettlementIfReady()
     if (settlementAcknowledged) return@OnPreDrawListener true
     // Hosts mount empty and hidden; report them in the first traversal that lays
@@ -87,8 +91,27 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
 
   fun setForegroundLayer(value: Boolean) {
     foregroundLayer = value
-    pointerEvents = if (value) PointerEvents.BOX_NONE else PointerEvents.NONE
+    updatePointerEvents()
     if (value) cancelPresentationReady()
+  }
+
+  fun setInlinePresentation(value: Boolean) {
+    if (inlinePresentation == value) return
+    inlinePresentation = value
+    updatePointerEvents()
+  }
+
+  private fun updatePointerEvents() {
+    val next = when {
+      isTrayLayer -> PointerEvents.AUTO
+      foregroundLayer -> PointerEvents.BOX_NONE
+      else -> PointerEvents.NONE
+    }
+    if (pointerEvents == next) return
+    // Gesture Handler skips groups without a background. Keep the sheet a
+    // touch target even when its backdrop Pressable is disabled.
+    background = if (isTrayLayer) ColorDrawable(Color.TRANSPARENT) else null
+    pointerEvents = next
   }
 
   private fun updateActive(value: Boolean) {

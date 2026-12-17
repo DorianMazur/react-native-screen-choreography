@@ -29,7 +29,6 @@ export function TrayLayer({
         active
         foreground
         inlinePresentation
-        pointerEvents="box-none"
         style={styles.layer}
         onBackEligibilityChange={({ nativeEvent }) => {
           backEligible.current = nativeEvent.eligible;

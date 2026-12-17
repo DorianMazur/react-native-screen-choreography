@@ -58,7 +58,7 @@ class ScreenChoreographyViewManager : ViewGroupManager<ScreenChoreographyView>()
 
   @ReactProp(name = "inlinePresentation", defaultBoolean = false)
   override fun setInlinePresentation(view: ScreenChoreographyView?, inlinePresentation: Boolean) {
-    view?.inlinePresentation = inlinePresentation
+    view?.setInlinePresentation(inlinePresentation)
   }
 
   // iOS routes hits around native-stack wrappers. Android uses its normal dispatch.
