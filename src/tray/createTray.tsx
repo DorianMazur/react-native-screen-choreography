@@ -15,6 +15,7 @@ import {
   AccessibilityInfo,
   BackHandler,
   Keyboard,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -1082,7 +1083,7 @@ function TrayHost<P extends TrayParamList>({
   };
   const backdrop = (
     <Pressable
-      style={styles.fill}
+      style={styles.backdrop}
       accessibilityRole="button"
       accessibilityLabel="Dismiss tray"
       disabled={dismissDisabled}
@@ -1560,6 +1561,12 @@ function TrayPage({
 const styles = StyleSheet.create({
   app: { flex: 1 },
   fill: { ...StyleSheet.absoluteFill },
+  backdrop: {
+    ...StyleSheet.absoluteFill,
+    // Android Gesture Handler skips views without a background drawable.
+    // Use the smallest nonzero alpha so React Native creates one.
+    backgroundColor: Platform.OS === 'android' ? '#00000001' : undefined,
+  },
   card: { overflow: 'hidden' },
   hiddenTrigger: { opacity: 0 },
   fillHeight: { height: '100%' },
