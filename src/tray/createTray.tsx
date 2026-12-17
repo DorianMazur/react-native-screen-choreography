@@ -92,8 +92,11 @@ const CONTENT_FADE_END = 0.75;
 const FULL_SCREEN_SLIDE_DISTANCE = 32;
 
 /** Call outside render to preserve the provider and screen identities. */
-export function createTray<P extends TrayParamList>() {
-  const Context = createContext<TrayNavigation<P> | null>(null);
+export function createTray<
+  P extends TrayParamList,
+  R extends Record<Exclude<keyof R, keyof P>, never> = Record<never, never>,
+>() {
+  const Context = createContext<TrayNavigation<P, R> | null>(null);
   const StateContext = createContext<ReturnType<
     typeof createTrayStateStore<P>
   > | null>(null);
@@ -101,7 +104,7 @@ export function createTray<P extends TrayParamList>() {
   const KeyboardContext = createContext<TrayKeyboardState | null>(null);
   const TriggerContext = createContext<TrayTriggerRegistry | null>(null);
 
-  function useTray(): TrayNavigation<P> {
+  function useTray(): TrayNavigation<P, R> {
     const tray = useContext(Context);
     if (!tray)
       throw new Error('useTray must be used inside its Tray.Provider.');
@@ -150,12 +153,12 @@ export function createTray<P extends TrayParamList>() {
     return keyboard;
   }
 
-  function Stack(_props: TrayStackProps<P>): React.ReactElement | null {
+  function Stack(_props: TrayStackProps<P, R>): React.ReactElement | null {
     throw new Error('Tray.Stack must be a direct child of its Tray.Provider.');
   }
 
   function Screen<N extends keyof P & string>(
-    _props: TrayScreenDeclarationProps<P, N>
+    _props: TrayScreenDeclarationProps<P, N, R>
   ): React.ReactElement | null {
     throw new Error('Tray.Screen must be declared inside its Tray.Stack.');
   }
@@ -248,12 +251,14 @@ export function createTray<P extends TrayParamList>() {
   }
 
   function Provider({ children }: TrayProviderProps) {
-    const declaration = readTrayDeclaration<P>(children, Stack, Screen);
+    const declaration = readTrayDeclaration<P, R>(children, Stack, Screen);
     const diagnostics = useContext(TrayDiagnosticsContext);
     const [triggers] = useState(createTrayTriggerRegistry);
     const [store] = useState(() =>
       createTrayStateStore<P>(diagnostics?.dispatch, triggers.capture)
     );
+    // A Suspense hide detaches layout effects while the same picker is alive.
+    useEffect(() => store.mount(), [store]);
     useLayoutEffect(() => {
       store.setObserver(diagnostics?.dispatch);
       return () => store.setObserver(undefined);
@@ -320,22 +325,38 @@ export function createTray<P extends TrayParamList>() {
         });
       };
       const destination =
-        (type: 'push' | 'replace', sourceRouteKey?: string) =>
+        (
+          type: 'push' | 'replace',
+          sourceRouteKey?: string,
+          finishPick?: (value: unknown) => void
+        ) =>
         (name: string, params?: unknown, options?: TrayNavigationOptions) => {
           validate(name, options);
           if (type !== 'push') Keyboard.dismiss();
-          const accepted = dispatch({
-            type,
-            name,
-            params,
-            ...(type === 'push' && options ? { groupId: options.groupId } : {}),
-            ...(sourceRouteKey !== undefined ? { sourceRouteKey } : {}),
-          });
+          const accepted = dispatch(
+            {
+              type,
+              name,
+              params,
+              ...(type === 'push' && options
+                ? { groupId: options.groupId }
+                : {}),
+              ...(sourceRouteKey !== undefined ? { sourceRouteKey } : {}),
+            },
+            finishPick
+          );
           if (type === 'push' && accepted) Keyboard.dismiss();
         };
-      const actions: TrayNavigation<P> = {
-        present: present as TrayNavigation<P>['present'],
+      const pick =
+        (key?: string) =>
+        (name: string, params?: unknown, options?: TrayNavigationOptions) =>
+          new Promise<unknown>((finish) =>
+            destination('push', key, finish)(name, params, options)
+          );
+      const actions = {
+        present,
         push: destination('push'),
+        pick: pick(),
         replace: destination('replace'),
         back: () => {
           Keyboard.dismiss();
@@ -349,15 +370,21 @@ export function createTray<P extends TrayParamList>() {
           Keyboard.dismiss();
           dispatch({ type: 'dismiss' });
         },
-      };
+      } satisfies TrayNavigation<P> & { pick: ReturnType<typeof pick> };
+      const providerActions = actions as TrayNavigation<P, R>;
       return {
-        tray: actions,
-        bindNavigation: (key: string): TrayNavigation<P> => ({
-          ...actions,
-          push: destination('push', key),
-        }),
+        tray: providerActions,
+        bindNavigation: (key: string) =>
+          ({
+            ...providerActions,
+            push: destination('push', key),
+            pick: pick(key),
+            resolve: (value: unknown) => {
+              if (store.resolve(key, value)) Keyboard.dismiss();
+            },
+          }) as TrayScreenProps<P, keyof P, R>['tray'],
       };
-    }, [dispatch]);
+    }, [dispatch, store]);
     const isPresented = state.phase !== 'closed';
     const activeTrigger = isPresented ? (state.triggerSnapshot ?? null) : null;
 
@@ -451,7 +478,7 @@ export function createTray<P extends TrayParamList>() {
   };
 }
 
-function TrayHost<P extends TrayParamList>({
+function TrayHost<P extends TrayParamList, R>({
   state,
   dispatch,
   tray,
@@ -476,18 +503,18 @@ function TrayHost<P extends TrayParamList>({
   dismissDisabled = false,
   animation,
   fullScreenTransition = 'fade',
-}: Omit<TrayStackProps<P>, 'children' | 'animation'> & {
+}: Omit<TrayStackProps<P, R>, 'children' | 'animation'> & {
   animation: ResolvedTrayAnimation;
-  screens: TrayScreenMap<P>;
+  screens: TrayScreenMap<P, R>;
   state: TrayStackState;
   dispatch: React.Dispatch<TrayAction>;
-  tray: TrayNavigation<P>;
+  tray: TrayNavigation<P, R>;
   trigger: TrayTriggerSnapshot | null;
   triggers: TrayTriggerRegistry;
   screenContext: React.Context<string | undefined>;
   keyboardContext: React.Context<TrayKeyboardState | null>;
-  navigationContext: React.Context<TrayNavigation<P> | null>;
-  bindNavigation: (key: string) => TrayNavigation<P>;
+  navigationContext: React.Context<TrayNavigation<P, R> | null>;
+  bindNavigation: (key: string) => TrayScreenProps<P, keyof P, R>['tray'];
 }) {
   const { height, width } = useWindowDimensions();
   const DiagnosticObserver = useContext(TrayDiagnosticsContext)?.Observer;
@@ -1014,7 +1041,7 @@ function TrayHost<P extends TrayParamList>({
           screens[entry.name]?.presentation === 'fullScreen';
         const entryHeaderHeight = headerHeightFor(entry);
         const Component = screens[entry.name]?.component as
-          | React.ComponentType<TrayScreenProps<P>>
+          | React.ComponentType<TrayScreenProps<P, keyof P, R>>
           | undefined;
         if (!Component) return null;
         return (
@@ -1246,17 +1273,19 @@ function TrayTitle({
   );
 }
 
-function TrayHeaderContent<P extends TrayParamList>({
+function TrayHeaderContent<P extends TrayParamList, R>({
   screenContext: ScreenContext,
   navigationContext: NavigationContext,
   bindNavigation,
   renderHeader,
   ...props
-}: Omit<TrayHeaderProps<P>, 'tray'> & {
+}: Omit<TrayHeaderProps<P, keyof P & string, R>, 'tray'> & {
   screenContext: React.Context<string | undefined>;
-  navigationContext: React.Context<TrayNavigation<P> | null>;
-  bindNavigation: (key: string) => TrayNavigation<P>;
-  renderHeader: (props: TrayHeaderProps<P>) => React.ReactNode;
+  navigationContext: React.Context<TrayNavigation<P, R> | null>;
+  bindNavigation: (key: string) => TrayScreenProps<P, keyof P, R>['tray'];
+  renderHeader: (
+    props: TrayHeaderProps<P, keyof P & string, R>
+  ) => React.ReactNode;
 }) {
   const tray = useMemo(
     () => bindNavigation(props.route.key),
@@ -1275,17 +1304,17 @@ const MemoTrayHeaderContent = memo(
   TrayHeaderContent
 ) as typeof TrayHeaderContent;
 
-function TrayContent<P extends TrayParamList>({
+function TrayContent<P extends TrayParamList, R>({
   component: Component,
   screenContext: ScreenContext,
   navigationContext: NavigationContext,
   bindNavigation,
   route,
-}: Omit<TrayScreenProps<P>, 'tray'> & {
-  component: React.ComponentType<TrayScreenProps<P>>;
+}: Omit<TrayScreenProps<P, keyof P, R>, 'tray'> & {
+  component: React.ComponentType<TrayScreenProps<P, keyof P, R>>;
   screenContext: React.Context<string | undefined>;
-  navigationContext: React.Context<TrayNavigation<P> | null>;
-  bindNavigation: (key: string) => TrayNavigation<P>;
+  navigationContext: React.Context<TrayNavigation<P, R> | null>;
+  bindNavigation: (key: string) => TrayScreenProps<P, keyof P, R>['tray'];
 }) {
   const tray = useMemo(
     () => bindNavigation(route.key),

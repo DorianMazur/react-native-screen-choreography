@@ -125,6 +125,47 @@ test.each(['list', false] as const)(
   }
 );
 
+test('a mocked tray returns a picker result or cancels on Back', async () => {
+  type Routes = { form: undefined; recipient: undefined };
+  type Results = { recipient: string };
+  const Tray = createTray<Routes, Results>();
+  const selected = jest.fn();
+  function Launcher() {
+    const tray = Tray.useTray();
+    return <Button title="Open" onPress={() => tray.present('form')} />;
+  }
+  function Form() {
+    const tray = Tray.useTray();
+    return (
+      <Button
+        title="Choose"
+        onPress={() => {
+          tray.pick('recipient').then(selected);
+        }}
+      />
+    );
+  }
+  function Recipient({ tray }: TrayScreenProps<Routes, 'recipient', Results>) {
+    return <Button title="Alice" onPress={() => tray.resolve('Alice')} />;
+  }
+  const app = render(
+    <Tray.Provider>
+      <Launcher />
+      <Tray.Stack>
+        <Tray.Screen name="form" component={Form} />
+        <Tray.Screen name="recipient" component={Recipient} />
+      </Tray.Stack>
+    </Tray.Provider>
+  );
+  fireEvent.press(app.getByText('Open'));
+  fireEvent.press(app.getByText('Choose'));
+  fireEvent.press(app.getByText('Alice'));
+  fireEvent.press(app.getByText('Choose'));
+  fireEvent.press(app.getByLabelText('Back in tray'));
+  await Promise.resolve();
+  expect(selected.mock.calls).toEqual([['Alice'], [undefined]]);
+});
+
 test('renders one stateful owner, empty targets, and visible companion content', () => {
   const card = core.defineTransition({
     shared: { card: { kind: 'surface' } },

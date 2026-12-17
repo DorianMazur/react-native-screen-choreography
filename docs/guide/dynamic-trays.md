@@ -154,6 +154,34 @@ Call `push` directly from the screen's `tray` prop or its own `useTray()` hook. 
 Duplicate pushes made while busy are ignored. `push(A); push(B)` from the same screen accepts A and discards B, and `present(A); push(B)` does not queue B during opening. The incoming screen's first push can wait for its transition to finish. Remove application-owned duplicate-push guards and their reset effects.
 :::
 
+## Return a selection
+
+Use [`tray.pick`](../api/tray.md#traynavigation) when a screen needs a value from the next step. For example, a payment form can keep its draft while a picker returns the recipient. Declare both screens in the same `Tray.Stack`.
+
+```tsx
+type Routes = { send: undefined; recipient: undefined };
+type Results = { recipient: string };
+const Tray = createTray<Routes, Results>();
+
+function Send() {
+  const tray = Tray.useTray();
+  const [recipient, setRecipient] = useState('Choose recipient');
+
+  async function choose() {
+    const name = await tray.pick('recipient');
+    if (name !== undefined) setRecipient(name);
+  }
+
+  return <Button title={recipient} onPress={choose} />;
+}
+
+function Recipient({ tray }: TrayScreenProps<Routes, 'recipient', Results>) {
+  return <Button title="Alice" onPress={() => tray.resolve('Alice')} />;
+}
+```
+
+`resolve` handles Back and returns the selection when the transition finishes. Going Back without choosing a recipient returns `undefined`, leaving the previous selection intact.
+
 ## Morph a button into a tray
 
 Wrap a button inside `Tray.Trigger` to expand that button into the tray card on open and morph the card back into the button on dismissal:

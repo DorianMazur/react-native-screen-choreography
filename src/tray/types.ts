@@ -51,13 +51,16 @@ type PresentDestination<P extends TrayParamList> = {
     : [name: K, params: P[K], options?: TrayPresentOptions];
 }[keyof P & string];
 
-type PushDestination<P extends TrayParamList> = {
-  [K in keyof P & string]: undefined extends P[K]
+type PushDestination<
+  P extends TrayParamList,
+  N extends keyof P & string = keyof P & string,
+> = {
+  [K in N]: undefined extends P[K]
     ? [name: K, params?: P[K], options?: TrayNavigationOptions]
     : [name: K, params: P[K], options?: TrayNavigationOptions];
-}[keyof P & string];
+}[N];
 
-export interface TrayNavigation<P extends TrayParamList> {
+interface TrayActions<P extends TrayParamList> {
   /** Open a new root. While closing, wait for native dismissal first. */
   present(...destination: PresentDestination<P>): void;
   /**
@@ -71,6 +74,19 @@ export interface TrayNavigation<P extends TrayParamList> {
   popToRoot(): void;
   dismiss(): void;
 }
+
+export type TrayNavigation<
+  P extends TrayParamList,
+  R = Record<never, never>,
+> = TrayActions<P> &
+  (keyof R extends never
+    ? unknown
+    : {
+        /** Push a picker. Back without a selection or an ignored request returns undefined. */
+        pick<A extends PushDestination<P, keyof R & keyof P & string>>(
+          ...destination: A
+        ): Promise<R[A[0]] | undefined>;
+      });
 
 export interface TrayState<P extends TrayParamList> {
   readonly route: TrayRoute<P> | undefined;
@@ -86,15 +102,23 @@ export interface TrayFocusEffectOptions {
 export interface TrayScreenProps<
   P extends TrayParamList,
   N extends keyof P = keyof P,
+  R = Record<never, never>,
 > {
   route: TrayRoute<P, N>;
-  tray: TrayNavigation<P>;
+  tray: TrayNavigation<P, R> &
+    (N extends keyof R
+      ? {
+          /** Return a selection from this picker and navigate Back. */
+          resolve(value: R[N]): void;
+        }
+      : unknown);
 }
 
 export interface TrayHeaderProps<
   P extends TrayParamList = TrayParamList,
   N extends keyof P & string = keyof P & string,
-> extends TrayScreenProps<P, N> {
+  R = Record<never, never>,
+> extends TrayScreenProps<P, N, R> {
   title: string;
   canGoBack: boolean;
   /** Disable custom dismissal controls while true; tray.dismiss() remains available. */
@@ -106,6 +130,7 @@ export interface TrayHeaderProps<
 export interface TrayScreenOptions<
   P extends TrayParamList = TrayParamList,
   N extends keyof P & string = keyof P & string,
+  R = Record<never, never>,
 > {
   /** Defaults to the declared screen name. */
   title?: string;
@@ -114,7 +139,7 @@ export interface TrayScreenOptions<
   /** Keep this content edge aligned while the card resizes. Inherits the stack anchor. */
   anchor?: 'top' | 'bottom';
   /** Replace the entire header. Return null for no header. Inherits the stack renderer. */
-  renderHeader?: (props: TrayHeaderProps<P, N>) => ReactNode;
+  renderHeader?: (props: TrayHeaderProps<P, N, R>) => ReactNode;
   /** Show the drag indicator above the header. Inherits the stack setting. */
   handleVisible?: boolean;
   /** The custom header's height until it first lays out. Defaults to 56; a header that renders nothing passes 0. */
@@ -122,10 +147,13 @@ export interface TrayScreenOptions<
 }
 
 /** The screen a lifecycle event concerns. */
-export interface TrayLifecycleDetails<P extends TrayParamList = TrayParamList> {
+export interface TrayLifecycleDetails<
+  P extends TrayParamList = TrayParamList,
+  R = Record<never, never>,
+> {
   route: TrayRoute<P, keyof P & string>;
   /** The screen's declared options, with the title and presentation defaults applied. */
-  options: TrayScreenOptions<P> & {
+  options: TrayScreenOptions<P, keyof P & string, R> & {
     title: string;
     presentation: NonNullable<TrayScreenOptions['presentation']>;
   };
@@ -134,11 +162,12 @@ export interface TrayLifecycleDetails<P extends TrayParamList = TrayParamList> {
 export interface TrayScreenDeclarationProps<
   P extends TrayParamList,
   N extends keyof P & string = keyof P & string,
+  R = Record<never, never>,
 > {
   name: N;
   /** Define outside render to preserve each view's local state. */
-  component: ComponentType<TrayScreenProps<P, NoInfer<N>>>;
-  options?: TrayScreenOptions<P, NoInfer<N>>;
+  component: ComponentType<TrayScreenProps<P, NoInfer<N>, R>>;
+  options?: TrayScreenOptions<P, NoInfer<N>, R>;
 }
 
 export interface TrayProviderProps {
@@ -160,7 +189,10 @@ export type TrayAnimationConfig =
       damping?: number;
     };
 
-export interface TrayStackProps<P extends TrayParamList = TrayParamList> {
+export interface TrayStackProps<
+  P extends TrayParamList = TrayParamList,
+  R = Record<never, never>,
+> {
   /** Tray.Screen declarations, optionally grouped in fragments. */
   children: ReactNode;
   appearance?: 'floating' | 'sheet';
@@ -177,7 +209,7 @@ export interface TrayStackProps<P extends TrayParamList = TrayParamList> {
   /** Color and opacity of the dimmed backdrop behind the sheet (e.g. 'rgba(0, 0, 0, 0.5)' or 'transparent'). Defaults to 'rgba(0, 0, 0, 0.35)'. */
   backdropColor?: string;
   /** Replace the entire header, including its buttons. Return null for no header. */
-  renderHeader?: (props: TrayHeaderProps<P>) => ReactNode;
+  renderHeader?: (props: TrayHeaderProps<P, keyof P & string, R>) => ReactNode;
   /** Show the drag indicator above the header. Defaults to true; dragging stays enabled. */
   handleVisible?: boolean;
   /** Hide the handle while keeping its spacing and block user dismissal (drag, backdrop, Close, and Back at the root). Code can still call dismiss(). Defaults to false. */
@@ -191,16 +223,16 @@ export interface TrayStackProps<P extends TrayParamList = TrayParamList> {
    */
   fullScreenTransition?: 'fade' | 'slide';
   /** Called when a new tray presentation begins, with the root screen it opens on. */
-  onWillPresent?: (details: TrayLifecycleDetails<P>) => void;
+  onWillPresent?: (details: TrayLifecycleDetails<P, R>) => void;
   /** Called once per presentation, after the native sheet settles open, with the screen it settled on. */
-  onPresent?: (details: TrayLifecycleDetails<P>) => void;
+  onPresent?: (details: TrayLifecycleDetails<P, R>) => void;
   /**
    * Called when an open tray moves to another screen, with the screen it moves to. Not called for the screen a
    * presentation opens on.
    */
-  onNavigate?: (details: TrayLifecycleDetails<P>) => void;
+  onNavigate?: (details: TrayLifecycleDetails<P, R>) => void;
   /** Called when closing begins, including a drag that commits to dismissal, with the screen being dismissed. */
-  onWillDismiss?: (details: TrayLifecycleDetails<P>) => void;
+  onWillDismiss?: (details: TrayLifecycleDetails<P, R>) => void;
   /** Called only after the native sheet confirms dismissal. */
   onDismiss?: () => void;
 }

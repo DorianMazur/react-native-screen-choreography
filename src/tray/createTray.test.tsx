@@ -190,6 +190,55 @@ export function checkPushTypes(
   tray.push('Position', undefined, {});
   return result;
 }
+
+type Stops = {
+  home: undefined;
+  city: { country: string };
+  airport: undefined;
+};
+type StopResults = { city: string; airport: number };
+export function checkPickTypes(
+  tray: TrayNavigation<Stops, StopResults>,
+  unknownPicker: TrayScreenProps<Stops, 'airport' | 'city', StopResults>
+) {
+  const Picker = createTray<Stops, StopResults>();
+  const city: Promise<string | undefined> = tray.pick(
+    'city',
+    { country: 'NO' },
+    { groupId: 'trip' }
+  );
+  const airport: Promise<number | undefined> = tray.pick('airport');
+  // @ts-expect-error Only routes with declared results can be picked.
+  tray.pick('home');
+  // @ts-expect-error A picker still requires its route params.
+  tray.pick('city');
+  // @ts-expect-error Route params cannot come from a different picker.
+  tray.pick('airport', { country: 'NO' });
+  // @ts-expect-error Result names must be declared routes.
+  createTray<Stops, StopResults & { missing: boolean }>();
+  // @ts-expect-error Only a picker screen or its header can resolve.
+  tray.resolve('Oslo');
+  // @ts-expect-error The current picker must be known to select its result type.
+  unknownPicker.tray.resolve('Oslo');
+  <Picker.Screen
+    name="city"
+    component={({ tray: actions }) => {
+      actions.resolve('Oslo');
+      // @ts-expect-error The city picker cannot return an airport result.
+      actions.resolve(123);
+      return null;
+    }}
+    options={{
+      renderHeader: ({ tray: actions }) => {
+        // @ts-expect-error The header follows the picker's result type.
+        actions.resolve(123);
+        return null;
+      },
+    }}
+  />;
+  return { city, airport };
+}
+
 let navigation: TrayNavigation<Routes>;
 let navigationState: TrayState<Routes>;
 const unmounted: string[] = [];
@@ -1079,6 +1128,120 @@ test('capture rejection and missing endpoints fall back, settle, and allow navig
   } finally {
     f.dispose();
   }
+});
+
+function pickerFixture() {
+  type Results = { preview: string };
+  const Picker = createTray<Routes, Results>();
+  let tray!: TrayNavigation<Routes, Results>;
+  let select!: (value: string) => void;
+  let headerSelect!: (value: string) => void;
+  function Launch() {
+    tray = Picker.useTray();
+    return null;
+  }
+  function Choice(props: TrayScreenProps<Routes, 'preview', Results>) {
+    select = props.tray.resolve;
+    return <Text>{props.route.params.label}</Text>;
+  }
+  const tree = (
+    <Picker.Provider>
+      <Launch />
+      <Picker.Stack>
+        <Picker.Screen name="form" component={Form} />
+        <Picker.Screen
+          name="preview"
+          component={Choice}
+          options={{
+            renderHeader: ({ tray: actions }) => {
+              headerSelect = actions.resolve;
+              return null;
+            },
+          }}
+        />
+      </Picker.Stack>
+    </Picker.Provider>
+  );
+  const never = new Promise<void>(() => {});
+  function Freeze({ frozen }: { frozen: boolean }) {
+    if (frozen) throw never;
+    return null;
+  }
+  const flow = (frozen: boolean) => (
+    <React.Suspense fallback={null}>
+      {tree}
+      <Freeze frozen={frozen} />
+    </React.Suspense>
+  );
+  const renderer = renderComponent(flow(false));
+  act(() => tray.present('form'));
+  const pick = () => {
+    let result!: Promise<string | undefined>;
+    act(() => {
+      result = tray.pick('preview', { label: 'Alice' });
+    });
+    return result;
+  };
+  return {
+    tray,
+    renderer,
+    pick,
+    freeze: (frozen: boolean) => renderer.rerender(flow(frozen)),
+    get select() {
+      return select;
+    },
+    headerSelect: (name: string) => headerSelect(name),
+  };
+}
+
+test('a picker returns one selection after Back settles and ignores stale responders', async () => {
+  const f = pickerFixture();
+  const { tray, pick, renderer, headerSelect } = f;
+  const selected = jest.fn();
+  try {
+    await expect(pick()).resolves.toBeUndefined(); // Still opening.
+    act(() => sheet(renderer).props.onSettle(1));
+    const first = pick().then(selected);
+    const old = f.select;
+    act(() => {
+      headerSelect('Alice'); // An incoming picker can already receive input.
+      f.select('Duplicate');
+    });
+    act(() => mockCompletions.shift()!(true));
+    await Promise.resolve();
+    expect(selected).not.toHaveBeenCalled();
+    act(() => mockCompletions.shift()!(true));
+    await first;
+    expect(selected.mock.calls).toEqual([['Alice']]);
+
+    const cancelled = pick();
+    act(() => mockCompletions.shift()!(true));
+    act(() => old('Stale'));
+    expect(mockCompletions).toHaveLength(0);
+    act(() => tray.back());
+    act(() => f.select('Too late'));
+    act(() => mockCompletions.shift()!(true));
+    await expect(cancelled).resolves.toBeUndefined();
+  } finally {
+    act(() => renderer.unmount());
+  }
+});
+
+test('a picker survives a Suspense hide and is cancelled when its provider unmounts', async () => {
+  const f = pickerFixture();
+  const { pick, renderer, freeze } = f;
+  act(() => sheet(renderer).props.onSettle(1));
+  const result = pick();
+  act(() => mockCompletions.shift()!(true));
+  await act(async () => freeze(true));
+  await act(async () => freeze(false));
+  act(() => f.select('Alice'));
+  act(() => mockCompletions.shift()!(true));
+  await expect(result).resolves.toBe('Alice');
+  const pending = pick();
+  act(() => renderer.unmount());
+  await expect(pending).resolves.toBeUndefined();
+  await expect(pick()).resolves.toBeUndefined();
 });
 
 test('queues Choose recipient tapped during Send money arrival exactly once', () => {

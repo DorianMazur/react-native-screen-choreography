@@ -8,28 +8,36 @@ import type {
   TrayStackProps,
 } from './types';
 
-export type TrayScreenMap<P extends TrayParamList> = Record<
+export type TrayScreenMap<
+  P extends TrayParamList,
+  R = Record<never, never>,
+> = Record<
   string,
-  TrayScreenOptions<P> & {
-    component: React.ComponentType<TrayScreenProps<P, keyof P & string>>;
+  TrayScreenOptions<P, keyof P & string, R> & {
+    component: React.ComponentType<TrayScreenProps<P, keyof P & string, R>>;
     title: string;
     presentation: NonNullable<TrayScreenOptions['presentation']>;
   }
 >;
 
-export function readTrayDeclaration<P extends TrayParamList>(
+export function readTrayDeclaration<
+  P extends TrayParamList,
+  R = Record<never, never>,
+>(
   children: React.ReactNode,
-  Stack: React.ComponentType<TrayStackProps<P>>,
-  Screen: React.ComponentType<TrayScreenDeclarationProps<P>>
+  Stack: React.ComponentType<TrayStackProps<P, R>>,
+  Screen: React.ComponentType<
+    TrayScreenDeclarationProps<P, keyof P & string, R>
+  >
 ) {
-  let declaration: React.ReactElement<TrayStackProps<P>> | undefined;
+  let declaration: React.ReactElement<TrayStackProps<P, R>> | undefined;
   const collect = (nodes: React.ReactNode): React.ReactNode =>
     React.Children.map(nodes, (child) => {
       if (!React.isValidElement(child)) return child;
       if (child.type === Stack) {
         if (declaration)
           throw new Error('Tray.Provider requires exactly one Tray.Stack.');
-        declaration = child as React.ReactElement<TrayStackProps<P>>;
+        declaration = child as React.ReactElement<TrayStackProps<P, R>>;
         return null;
       }
       if (child.type === React.Fragment) {
@@ -51,7 +59,7 @@ export function readTrayDeclaration<P extends TrayParamList>(
     );
 
   const { children: declarations, ...options } = declaration.props;
-  const screens: TrayScreenMap<P> = Object.create(null);
+  const screens: TrayScreenMap<P, R> = Object.create(null);
   const readScreens = (nodes: React.ReactNode) =>
     React.Children.forEach(nodes, (child) => {
       if (child == null) return;
@@ -62,7 +70,9 @@ export function readTrayDeclaration<P extends TrayParamList>(
         }
       }
       if (
-        !React.isValidElement<TrayScreenDeclarationProps<P>>(child) ||
+        !React.isValidElement<
+          TrayScreenDeclarationProps<P, keyof P & string, R>
+        >(child) ||
         child.type !== Screen
       )
         throw new Error(
