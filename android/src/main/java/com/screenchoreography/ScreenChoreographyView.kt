@@ -2,6 +2,8 @@ package com.screenchoreography
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -28,6 +30,7 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
 
   private var active = false
   private var foregroundLayer = false
+  private var modalLayer = false
   private var reactActive = false
   private var prepared = false
   private var attachmentAcknowledged = false
@@ -83,8 +86,25 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
 
   fun setForegroundLayer(value: Boolean) {
     foregroundLayer = value
-    pointerEvents = if (value) PointerEvents.BOX_NONE else PointerEvents.NONE
+    updatePointerEvents()
     if (value) cancelPresentationReady()
+  }
+
+  fun setModalLayer(value: Boolean) {
+    if (modalLayer == value) return
+    modalLayer = value
+    // Gesture Handler skips groups without a background. Keep the modal a
+    // touch target even when its backdrop Pressable is disabled.
+    background = if (value) ColorDrawable(Color.TRANSPARENT) else null
+    updatePointerEvents()
+  }
+
+  private fun updatePointerEvents() {
+    pointerEvents = when {
+      !foregroundLayer -> PointerEvents.NONE
+      modalLayer -> PointerEvents.AUTO
+      else -> PointerEvents.BOX_NONE
+    }
   }
 
   private fun updateActive(value: Boolean) {
