@@ -13,7 +13,10 @@ import { SafeAreaView, useExampleNavigation } from './runtime';
 import { theme } from './theme';
 import { TrayDemoLauncher } from './tray/TrayDemo';
 import { GalleryPlusTrayLauncher } from './tray/GalleryPlusTray';
-import { QuickActionTrayButton } from './tray/QuickActionTray';
+import {
+  QuickActionTrayButton,
+  QuickActionTrayProvider,
+} from './tray/QuickActionTray';
 
 const demos = [
   {
@@ -37,6 +40,14 @@ const demos = [
 ] as const;
 
 export function LandingScreen() {
+  return (
+    <QuickActionTrayProvider>
+      <LandingContent />
+    </QuickActionTrayProvider>
+  );
+}
+
+function LandingContent() {
   const { open } = useExampleNavigation();
 
   return (

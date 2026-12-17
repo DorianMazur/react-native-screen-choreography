@@ -371,10 +371,10 @@ does not supply this progress automatically.
 ## Dynamic trays
 
 The optional `/tray` entry combines a local stack with Software Mansion's native
-bottom sheet. Each provider owns its stack and presents through
-`ChoreographyOverlay`. The provider reads `Tray.Stack` and `Tray.Screen`
-declarations during render; screens mount only when opened. Definitions must
-remain available while used by a live view or queued command.
+bottom sheet. Each provider renders its sheet and backdrop alongside its content.
+The provider reads `Tray.Stack` and `Tray.Screen` declarations during render.
+Screens mount only when opened. Definitions must remain available while used by
+a live view or queued command.
 
 Software Mansion handles dragging, scrolling, the backdrop, and native sheet
 settlement. Reanimated handles page crossfades, optional full-screen slides, and card resizing during navigation.
@@ -387,7 +387,7 @@ delayed page measurements. During navigation, the card resizes from the active
 page and header's measured heights. Each viewport
 wraps its page's Fabric capture root, preserving page-relative shared-element
 coordinates. The header stays above the moving content. Full-screen views use the
-available window and keep safe-area padding
+provider bounds and keep safe-area padding
 inside the card. Stack options control headers, handle visibility, and resize
 motion; screens can override the header and handle. The current and outgoing
 headers crossfade on the shared stack timeline. The outgoing instance remains
@@ -404,16 +404,11 @@ into the tray's source and destination positions. This accounts for the native
 sheet's offset without sampling native layout. Shared progress drives the card
 height, safe-area offset, and crossfade together. Back uses the group recorded on
 the pushed entry; retained pages are released after the shared host settles.
-On iOS, a transition host nested inside a foreground overlay presents above that
-owning overlay while unrelated foreground overlays retain their ordering.
 
-iOS trays stay in the anchor's window, so overlays added to that window later,
-such as toasts or a lock screen, still cover them. The tray layer owns a view
-controller that is never added to the controller hierarchy: UIKit menus and
-React Native modals find it, and it forwards each presentation to the topmost
-controller above the anchor, including when the tray opens above an existing
-native modal. Status bar, orientation and key window stay with the app. Android
-keeps the tray in its existing Activity view hierarchy.
+The tray's transition host uses the same local bounds as the sheet. On iOS its
+container attaches to the Fabric anchor so the entire tray moves with its screen.
+On Android, the navigator handles hardware Back when it detaches the screen or
+blocks focus on its descendants. The tray stays open in both cases.
 
 Each entry has one live React instance. Previous entries stay mounted for Back;
 popped or replaced entries remain until their transition finishes. Native sheet

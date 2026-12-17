@@ -54,9 +54,10 @@ jest.mock('@swmansion/react-native-bottom-sheet', () => ({
     children,
   ModalBottomSheet: 'BottomSheet',
 }));
-jest.mock('../native/NativeOverlay', () => ({
-  NativeOverlay: 'Overlay',
-}));
+jest.mock(
+  '../native/ScreenChoreographyViewNativeComponent',
+  () => 'ScreenChoreographyView'
+);
 
 const renderers: RenderResult[] = [];
 const event = { height: 300, progress: 1, duration: 250, target: 1 };

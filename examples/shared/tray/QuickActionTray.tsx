@@ -6,7 +6,7 @@ import {
   type TrayScreenProps,
 } from 'react-native-screen-choreography/tray';
 import { AppIcon } from '../AppChrome';
-import { useSafeAreaInsets } from '../runtime';
+import { useExampleNavigation, useSafeAreaInsets } from '../runtime';
 import { theme } from '../theme';
 import { DemoTrayButton, DemoTrayHeader, trayTheme } from './TrayChrome';
 
@@ -109,7 +109,8 @@ function Note({ tray }: TrayScreenProps<Routes, 'note'>) {
   );
 }
 
-function Share({ tray }: TrayScreenProps<Routes, 'share'>) {
+function Share() {
+  const { open } = useExampleNavigation();
   return (
     <View style={styles.body}>
       <View style={styles.linkCard}>
@@ -121,7 +122,12 @@ function Share({ tray }: TrayScreenProps<Routes, 'share'>) {
           Anyone with this link can view your selected photos.
         </Text>
       </View>
-      <DemoTrayButton title="Done" onPress={tray.dismiss} style={styles.cta} />
+      <DemoTrayButton
+        title="Preview collection"
+        arrow
+        onPress={() => open('GalleryList')}
+        style={styles.cta}
+      />
     </View>
   );
 }

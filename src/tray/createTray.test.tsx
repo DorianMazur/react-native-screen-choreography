@@ -10,6 +10,7 @@ import {
   BackHandler,
   Dimensions,
   Keyboard,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -91,9 +92,10 @@ jest.mock('@swmansion/react-native-bottom-sheet', () => ({
     children,
   ModalBottomSheet: 'BottomSheet',
 }));
-jest.mock('../native/NativeOverlay', () => ({
-  NativeOverlay: 'Overlay',
-}));
+jest.mock(
+  '../native/ScreenChoreographyViewNativeComponent',
+  () => 'ScreenChoreographyView'
+);
 
 type Routes = { form: undefined; preview: { label: string } };
 const Tray = createTray<Routes>();
@@ -400,7 +402,9 @@ test('an enabled user snap to closed still dismisses the tray', () => {
   f.renderer.unmount();
 });
 
-test('dismissDisabled consumes hardware Back at the root and still allows keyboard and stack Back', () => {
+test('only the active Android tray handles Back for the keyboard, stack and dismissal', () => {
+  const previousOS = Platform.OS;
+  Platform.OS = 'android';
   let back!: () => boolean | null | undefined;
   const listener = jest
     .spyOn(BackHandler, 'addEventListener')
@@ -419,6 +423,11 @@ test('dismissDisabled consumes hardware Back at the root and still allows keyboa
     f.renderer.rerender(f.render({ ...f.callbacks, dismissDisabled: true }));
     act(() => navigation.present('form'));
     act(() => sheet(f.renderer).props.onSettle(1));
+    const setEligible = (eligible: boolean) =>
+      f.renderer.UNSAFE_root.findByType(
+        'ScreenChoreographyView' as React.ElementType
+      ).props.onBackEligibilityChange({ nativeEvent: { eligible } });
+    setEligible(true);
     act(() => expect(back()).toBe(true));
     expect(sheet(f.renderer).props.index).toBe(1);
     keyboardVisible.mockReturnValue(true);
@@ -429,7 +438,13 @@ test('dismissDisabled consumes hardware Back at the root and still allows keyboa
 
     act(() => navigation.push('preview', { label: 'next' }));
     act(() => mockCompletions.shift()!(true));
-    act(() => back());
+    const preview = navigationState.route;
+    setEligible(false);
+    act(() => expect(back()).toBe(false));
+    expect(navigationState.route).toBe(preview);
+    expect(f.callbacks.onWillDismiss).not.toHaveBeenCalled();
+    setEligible(true);
+    act(() => expect(back()).toBe(true));
     expect(navigationState.route?.name).toBe('form');
     act(() => mockCompletions.shift()!(true));
     act(() => back());
@@ -440,6 +455,7 @@ test('dismissDisabled consumes hardware Back at the root and still allows keyboa
     expect(sheet(f.renderer).props.index).toBe(0);
   } finally {
     f.renderer.unmount();
+    Platform.OS = previousOS;
     listener.mockRestore();
     keyboardVisible.mockRestore();
     dismissKeyboard.mockRestore();
@@ -2440,6 +2456,48 @@ test('waits for fresh custom-header layout when returning from a built-in header
     if (renderer) act(() => renderer.unmount());
     shared.mockRestore();
   }
+});
+
+test('a full-screen tray follows its container across resize and temporary loss of layout', () => {
+  const renderer = renderComponent(
+    <Tray.Provider>
+      <Observer />
+      <Tray.Stack>
+        <Tray.Screen
+          name="form"
+          component={Form}
+          options={{ presentation: 'fullScreen' }}
+        />
+      </Tray.Stack>
+    </Tray.Provider>
+  );
+  act(() => navigation.present('form'));
+  act(() => sheet(renderer).props.onSettle(1));
+  const host = renderer.UNSAFE_root.findAllByType(View).find(
+    (view) => view.props.onAccessibilityEscape
+  )!;
+  const resize = (width: number, height: number) =>
+    fireEvent(host, 'layout', { nativeEvent: { layout: { width, height } } });
+  resize(320, 480);
+  layoutPage(renderer, Form, 410);
+  fireEvent.changeText(renderer.getByTestId('draft'), 'keep me');
+  expect(viewportStyle(renderer, Form)).toMatchObject({
+    width: 320,
+    height: 410,
+  });
+  expect(cardStyle(renderer).height).toBe(480);
+
+  resize(0, 0);
+  expect(cardStyle(renderer).height).toBe(480);
+  resize(420, 560);
+  expect(viewportStyle(renderer, Form)).toMatchObject({
+    width: 420,
+    height: 490,
+  });
+  expect(cardStyle(renderer).height).toBe(560);
+  expect(renderer.getByTestId('draft').props.value).toBe('keep me');
+  expect(unmounted).toEqual([]);
+  renderer.unmount();
 });
 
 test('a null header and hidden handle leave no reserved header space', () => {

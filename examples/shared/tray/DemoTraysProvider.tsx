@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react';
 import { GalleryPlusTrayProvider } from './GalleryPlusTray';
-import { QuickActionTrayProvider } from './QuickActionTray';
 import { TrayDemoProvider } from './TrayDemo';
 
 export {
@@ -17,9 +16,7 @@ export { TrayExampleObservation } from './observation';
 export function DemoTraysProvider({ children }: { children: ReactNode }) {
   return (
     <TrayDemoProvider>
-      <GalleryPlusTrayProvider>
-        <QuickActionTrayProvider>{children}</QuickActionTrayProvider>
-      </GalleryPlusTrayProvider>
+      <GalleryPlusTrayProvider>{children}</GalleryPlusTrayProvider>
     </TrayDemoProvider>
   );
 }

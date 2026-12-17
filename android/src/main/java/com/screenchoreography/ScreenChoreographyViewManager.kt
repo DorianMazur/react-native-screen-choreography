@@ -38,6 +38,11 @@ class ScreenChoreographyViewManager : ViewGroupManager<ScreenChoreographyView>()
       eventDispatcher?.dispatchEvent(PresentationReadyEvent(surfaceId, view.id, timestamp, sessionId, stage,
         view.preparedAtMs, view.attachedAtMs, view.contentReadyAtMs, view.presentedAtMs))
     }
+    view.onBackEligibilityChange = { eligible ->
+      UIManagerHelper.getEventDispatcherForReactTag(context, view.id)?.dispatchEvent(
+        BackEligibilityEvent(UIManagerHelper.getSurfaceId(context), view.id, eligible)
+      )
+    }
     return view
   }
 
@@ -51,9 +56,9 @@ class ScreenChoreographyViewManager : ViewGroupManager<ScreenChoreographyView>()
     view?.setForegroundLayer(foreground)
   }
 
-  @ReactProp(name = "modal", defaultBoolean = false)
-  override fun setModal(view: ScreenChoreographyView?, modal: Boolean) {
-    view?.setModalLayer(modal)
+  @ReactProp(name = "inlinePresentation", defaultBoolean = false)
+  override fun setInlinePresentation(view: ScreenChoreographyView?, inlinePresentation: Boolean) {
+    view?.setInlinePresentation(inlinePresentation)
   }
 
   // iOS routes hits around native-stack wrappers. Android uses its normal dispatch.
@@ -107,8 +112,21 @@ class ScreenChoreographyViewManager : ViewGroupManager<ScreenChoreographyView>()
 
   override fun getExportedCustomDirectEventTypeConstants(): Map<String, Any>? {
     return mapOf(
+      "onBackEligibilityChange" to mapOf("registrationName" to "onBackEligibilityChange"),
       "onPresentationReady" to mapOf("registrationName" to "onPresentationReady")
     )
+  }
+
+  private class BackEligibilityEvent(
+    surfaceId: Int,
+    viewId: Int,
+    private val eligible: Boolean
+  ) : Event<BackEligibilityEvent>(surfaceId, viewId) {
+    override fun getEventName() = "onBackEligibilityChange"
+
+    override fun getEventData(): WritableMap = Arguments.createMap().apply {
+      putBoolean("eligible", eligible)
+    }
   }
 
   private class PresentationReadyEvent(
