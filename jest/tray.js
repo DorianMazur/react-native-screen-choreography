@@ -45,6 +45,8 @@ function readStack(children, Stack, Screen) {
 
 function createStore(config) {
   let routes = [];
+  const triggers = new Map();
+  let matchedTrigger = false;
   let state = { route: undefined, depth: 0, isPresented: false };
   let nextKey = 0;
   const listeners = new Set();
@@ -53,6 +55,7 @@ function createStore(config) {
   function commit(next) {
     const previous = state.route;
     routes = next;
+    if (!routes.length) matchedTrigger = false;
     const route = routes[routes.length - 1];
     state = { route, depth: routes.length, isPresented: !!route };
     const screen = route ?? previous;
@@ -76,7 +79,10 @@ function createStore(config) {
     return { key: String(++nextKey), name, params };
   }
   const tray = {
-    present: (name, params) => commit([entry(name, params)]),
+    present(name, params, { trigger = 'default' } = {}) {
+      if (!routes.length) matchedTrigger = triggers.has(trigger);
+      commit([entry(name, params)]);
+    },
     push(name, params) {
       if (routes.length) commit([...routes, entry(name, params)]);
     },
@@ -95,6 +101,14 @@ function createStore(config) {
   };
   return {
     tray,
+    registerTrigger(id) {
+      triggers.set(id, (triggers.get(id) ?? 0) + 1);
+      return () => {
+        if (triggers.get(id) === 1) triggers.delete(id);
+        else triggers.set(id, triggers.get(id) - 1);
+      };
+    },
+    hasTrigger: () => matchedTrigger,
     keyboard: { height: mutable(0), progress: mutable(0), isVisible: false },
     getState: () => state,
     getRoutes: () => routes,
@@ -140,8 +154,9 @@ function createTray() {
   function Screen() {
     throw new Error('Tray.Screen must be declared inside its Tray.Stack.');
   }
-  function Trigger({ style, children }) {
-    useStore();
+  function Trigger({ id = 'default', style, children }) {
+    const store = useStore();
+    React.useLayoutEffect(() => store.registerTrigger(id), [store, id]);
     return React.createElement(View, { style }, children);
   }
   function useStore() {
@@ -241,6 +256,15 @@ function createTray() {
       store.getRoutes,
       store.getRoutes
     );
+    const { triggerProgress, overlay } = declaration.stack;
+    const matched = store.hasTrigger();
+    React.useLayoutEffect(() => {
+      if (!matched || !triggerProgress) return undefined;
+      triggerProgress.value = 1;
+      return () => {
+        triggerProgress.value = 0;
+      };
+    }, [matched, triggerProgress]);
     React.useEffect(() => store.deliverEvents(routes), [store, routes]);
     return React.createElement(
       Store.Provider,
@@ -272,7 +296,8 @@ function createTray() {
                 canGoBack: index > 0,
               })
             )
-          )
+          ),
+        overlay
       )
     );
   }

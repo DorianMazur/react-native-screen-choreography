@@ -176,6 +176,10 @@ export interface TrayStackProps<P extends TrayParamList = TrayParamList> {
   textColor?: ColorValue;
   /** Color and opacity of the dimmed backdrop behind the sheet (e.g. 'rgba(0, 0, 0, 0.5)' or 'transparent'). Defaults to 'rgba(0, 0, 0, 0.35)'. */
   backdropColor?: string;
+  /** Output for a matched Trigger, from 0 (collapsed) to 1 (open), including drags. */
+  triggerProgress?: SharedValue<number>;
+  /** Persistent controls above the tray and backdrop, also visible while closed. */
+  overlay?: ReactNode;
   /** Replace the entire header, including its buttons. Return null for no header. */
   renderHeader?: (props: TrayHeaderProps<P>) => ReactNode;
   /** Show the drag indicator above the header. Defaults to true; dragging stays enabled. */
