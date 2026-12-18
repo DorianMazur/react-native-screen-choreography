@@ -4101,7 +4101,14 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
     function Launcher() {
       trayRef = Tray.useTray();
       return (
-        <Tray.Trigger id="fab" borderRadius={28} backgroundColor="#242A26">
+        <Tray.Trigger
+          id="fab"
+          style={{
+            borderRadius: 28,
+            backgroundColor: '#242A26',
+            borderWidth: 1,
+          }}
+        >
           <Pressable testID="fab-child" onPress={() => trayRef.present('form')}>
             <Text>FAB</Text>
           </Pressable>
@@ -4155,11 +4162,12 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
     expect(halfWidth).toBe((160 + 390 - 32) / 2);
     // Halfway from the open inset (0) to the launcher inset (52), the
     // surface must be 26 points above the bottom, regardless of sheet travel.
-    const surfaces = renderer.UNSAFE_root.findAllByType(Reanimated.default.View)
-      .filter((node) => node.props.pointerEvents === 'none')
-      .map((node) => StyleSheet.flatten(node.props.style));
-    expect(surfaces).toContainEqual(
-      expect.objectContaining({ width: halfWidth, bottom: 26 })
+    const surfaces = () =>
+      renderer.UNSAFE_root.findAllByType(Reanimated.default.View)
+        .filter((node) => node.props.pointerEvents === 'none')
+        .map((node) => StyleSheet.flatten(node.props.style));
+    expect(surfaces()).toContainEqual(
+      expect.objectContaining({ width: halfWidth, bottom: 26, opacity: 1 })
     );
     // A drag keeps the launcher non-interactive until native settlement.
     act(() => sheet(renderer).props.onIndexChange(0));
@@ -4178,6 +4186,29 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
     drag(1);
     expect(progress.value).toBe(1);
     expect(cardStyle(renderer).height).toBe('auto');
+    // During the crossfade the fill behind the label must match the modal
+    // surface exactly, including the offset of the launcher's border.
+    drag(0.38);
+    const fab = triggerHost(renderer, 'fab');
+    const width = cardStyle(renderer).width;
+    const fills = surfaces().filter((style) => style.width === width);
+    const fill = fills.find((style) => style.opacity === 1);
+    expect(fill).toBeDefined();
+    expect(StyleSheet.flatten(fab.props.style)).toMatchObject({
+      backgroundColor: '#242A26',
+      opacity: 1,
+    });
+    const overlay = fills.find(
+      (style) => style.opacity > 0 && style.opacity < 1
+    );
+    expect(overlay).toMatchObject({
+      width: fill.width,
+      height: fill.height,
+      borderRadius: fill.borderRadius,
+      backgroundColor: fill.backgroundColor,
+    });
+    expect(overlay.left).toBeCloseTo(100 + 1 + fill.left);
+    expect(overlay.bottom).toBeCloseTo(52 + 1 + fill.bottom);
     drag(0.1);
     expect(cardStyle(renderer).width).toBeLessThan(halfWidth);
     expect(

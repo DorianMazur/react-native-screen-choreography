@@ -16,6 +16,8 @@ export interface TrayTriggerRect {
   height: number;
 }
 
+export type TrayTriggerSurface = ViewStyle & { left: number; bottom: number };
+
 export interface TrayTriggerSnapshot {
   id: string;
   token: symbol;
@@ -34,7 +36,10 @@ export type TrayTriggerRegistry = ReturnType<typeof createTrayTriggerRegistry>;
 export function createTrayTriggerRegistry() {
   const entries = new Map<string, RegisteredTrayTrigger[]>();
   const listeners = new Set<() => void>();
-  type Claim = { token: symbol; progress: SharedValue<number> };
+  type Claim = {
+    token: symbol;
+    surface: SharedValue<TrayTriggerSurface | null>;
+  };
   let active: Claim | null = null;
 
   function setActive(next: Claim | null) {
@@ -65,18 +70,18 @@ export function createTrayTriggerRegistry() {
         : group?.at(-1);
       return entry?.capture() ?? null;
     },
-    claim(id: string, token: symbol, progress: SharedValue<number>) {
+    claim(id: string, token: symbol, surface: Claim['surface']) {
       if (!entries.get(id)?.some((item) => item.token === token)) {
         return undefined;
       }
-      const claim = { token, progress };
+      const claim = { token, surface };
       setActive(claim);
       return () => {
         if (active === claim) setActive(null);
       };
     },
-    getProgress(token: symbol) {
-      return active?.token === token ? active.progress : undefined;
+    getSurface(token: symbol) {
+      return active?.token === token ? active.surface : undefined;
     },
     subscribe(listener: () => void) {
       listeners.add(listener);

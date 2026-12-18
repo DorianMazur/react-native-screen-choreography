@@ -36,7 +36,13 @@ import {
   type MeasurableTriggerNode,
   type TrayTriggerRegistry,
   type TrayTriggerSnapshot,
+  type TrayTriggerSurface,
 } from './trigger';
+
+// Crossfade the contents while the launcher and overlay share the same fill.
+// Leave the launcher in place until the overlay is completely opaque.
+const FADE_START = 0.3;
+const FADE_END = 0.46;
 
 function animateMorphValue(
   to: 0 | 1,
@@ -227,13 +233,6 @@ export function TrayTriggerSheet({
     }
   }, [morphEnabled, phase, session, dispatch, morphProgress]);
 
-  // Keep the live subtree in its original layout. Only its opacity follows
-  // the morph. Touch and accessibility ownership last through settlement.
-  useLayoutEffect(() => {
-    if (measuringTrigger) return undefined;
-    return triggers.claim(trigger.id, trigger.token, progress);
-  }, [measuringTrigger, triggers, trigger.id, trigger.token, progress]);
-
   // Open morph: starts immediately once initial content layout is measured.
   useLayoutEffect(() => {
     if (
@@ -326,7 +325,7 @@ export function TrayTriggerSheet({
       ? 0
       : skipMorph
         ? sheetDragIndex.value
-        : progress.value,
+        : interpolate(progress.value, [FADE_START, 1], [0, 1], 'clamp'),
   }));
 
   // Keep the native content detent at its full size throughout the gesture.
@@ -353,6 +352,15 @@ export function TrayTriggerSheet({
     const bottom = hostBottom.value - origin.y - origin.height;
     const frame = morphing
       ? {
+          backgroundColor: canInterpolateTriggerBg
+            ? interpolateColor(
+                m,
+                [0, FADE_START],
+                [triggerBg as string, backgroundColor as string]
+              )
+            : m < FADE_START
+              ? (triggerBg ?? backgroundColor)
+              : backgroundColor,
           left: x + (inset - x) * m,
           bottom: bottom + (gap + keyboardHeight.value - bottom) * m,
           width: origin.width + (width - origin.width) * m,
@@ -364,25 +372,48 @@ export function TrayTriggerSheet({
             triggerRadius + (bottomRadius - triggerRadius) * m,
         }
       : null;
-    return { frame, inset, gap, width, height, radius, bottomRadius };
+    return {
+      frame,
+      x,
+      bottom,
+      inset,
+      gap,
+      width,
+      height,
+      radius,
+      bottomRadius,
+    };
   });
+
+  // Paint behind the stationary label while it is visible. The modal uses
+  // exactly the same bounds and color above it, fading out only the label.
+  // Never move the live children between native parents.
+  const localSurface = useDerivedValue<TrayTriggerSurface | null>(() => {
+    const { frame, x, bottom } = geometry.value;
+    if (!frame || progress.value > FADE_END) return null;
+    return {
+      ...frame,
+      left: frame.left - x,
+      bottom: frame.bottom - bottom,
+    };
+  });
+
+  useLayoutEffect(() => {
+    if (measuringTrigger) return undefined;
+    return triggers.claim(trigger.id, trigger.token, localSurface);
+  }, [measuringTrigger, triggers, trigger.id, trigger.token, localSurface]);
 
   const surfaceStyle = useAnimatedStyle(() => {
     const { frame } = geometry.value;
     if (!frame) return { opacity: 0 };
-    const m = progress.value;
     return {
       ...frame,
-      opacity: interpolate(m, [0.26, 0.48], [0, 1], 'clamp'),
-      backgroundColor: canInterpolateTriggerBg
-        ? interpolateColor(
-            m,
-            [0, 0.6],
-            [triggerBg as string, backgroundColor as string]
-          )
-        : m < 0.5
-          ? (triggerBg ?? backgroundColor)
-          : backgroundColor,
+      opacity: interpolate(
+        progress.value,
+        [FADE_START, FADE_END],
+        [0, 1],
+        'clamp'
+      ),
     };
   });
 
@@ -436,9 +467,11 @@ export function TrayTriggerSheet({
           ? 'auto'
           : cardHeight.value,
       alignSelf: 'center',
-      opacity: interpolate(m, [0.32, 0.52], [0, 1], 'clamp'),
+      opacity: interpolate(m, [0.33, 0.51], [0, 1], 'clamp'),
       transformOrigin: 'top center',
-      transform: [{ scale: frame ? Math.min(m, frame.width / width) : 1 }],
+      transform: [
+        { scale: m * interpolate(m, [FADE_START, 0.8], [0.82, 1], 'clamp') },
+      ],
     };
   });
 

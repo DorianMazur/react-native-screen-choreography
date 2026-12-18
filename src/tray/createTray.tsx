@@ -28,7 +28,6 @@ import {
 } from '@swmansion/react-native-bottom-sheet';
 import { PortalProvider } from 'react-native-teleport';
 import Animated, {
-  interpolate,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
@@ -205,28 +204,46 @@ export function createTray<P extends TrayParamList>() {
         },
       });
     }, [triggers, id, token]);
-    const progress = useSyncExternalStore(
+    const surface = useSyncExternalStore(
       triggers.subscribe,
-      () => triggers.getProgress(token),
-      () => triggers.getProgress(token)
+      () => triggers.getSurface(token),
+      () => triggers.getSurface(token)
     );
     const ownStyle = StyleSheet.flatten(style);
     const fillHeight = ownStyle?.height != null && ownStyle.height !== 'auto';
     const opacity = ownStyle?.opacity ?? 1;
+    // An absolutely positioned child starts inside the trigger's border.
+    const leftBorder = ownStyle?.borderLeftWidth ?? ownStyle?.borderWidth ?? 0;
+    const bottomBorder =
+      ownStyle?.borderBottomWidth ?? ownStyle?.borderWidth ?? 0;
+    const container = useAnimatedStyle(() => {
+      const frame = surface?.value;
+      if (!frame) return { opacity: 0 };
+      return {
+        ...frame,
+        left: frame.left - leftBorder,
+        bottom: frame.bottom - bottomBorder,
+        opacity: 1,
+      };
+    });
     const visibility = useAnimatedStyle(() => ({
-      opacity: progress
-        ? opacity * interpolate(progress.value, [0.43, 0.5], [1, 0], 'clamp')
-        : opacity,
+      opacity: surface && !surface.value ? 0 : opacity,
     }));
     return (
       <Animated.View
         ref={viewRef}
         collapsable={false}
-        style={[style, visibility]}
-        pointerEvents={progress ? 'none' : undefined}
-        accessibilityElementsHidden={!!progress}
-        importantForAccessibility={progress ? 'no-hide-descendants' : 'auto'}
+        style={[style, surface && styles.activeTrigger, visibility]}
+        pointerEvents={surface ? 'none' : undefined}
+        accessibilityElementsHidden={!!surface}
+        importantForAccessibility={surface ? 'no-hide-descendants' : 'auto'}
       >
+        {surface && (
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.triggerSurface, container]}
+          />
+        )}
         <View style={fillHeight ? styles.fillHeight : undefined}>
           {children}
         </View>
@@ -1562,6 +1579,9 @@ const styles = StyleSheet.create({
   fill: { ...StyleSheet.absoluteFill },
   card: { overflow: 'hidden' },
   fillHeight: { height: '100%' },
+  // Leave the original fill intact until the first animated frame paints.
+  activeTrigger: { overflow: 'visible' },
+  triggerSurface: { position: 'absolute', direction: 'ltr' },
   centered: { alignSelf: 'center' },
   headers: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
   handle: {

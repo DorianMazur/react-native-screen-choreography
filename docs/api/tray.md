@@ -172,7 +172,9 @@ Wrap a launcher button in `Tray.Trigger` inside its `Tray.Provider` to morph tha
 | `backgroundColor` | Inferred    | Override the starting and ending surface color for the morph.                         |
 | `children`        | Required    | The launcher stays mounted in place and keeps its state while hidden.                 |
 
-The trigger stays mounted in place and fades out as the tray opens. Close, backdrop taps, root Back, and programmatic dismissal reverse the morph. Dragging down reverses it interactively. Cancelling the drag restores the open tray. With Reduce Motion enabled, the tray skips the morph and `triggerProgress` switches between 0 and 1.
+The launcher’s contents fade in place while its container expands into the tray. Set `backgroundColor` and `borderRadius` on `Tray.Trigger`. Avoid clipping the expanding container with `overflow: 'hidden'` on a parent.
+
+Close, backdrop taps, root Back, and programmatic dismissal reverse the morph. Dragging down reverses it interactively. Cancelling the drag restores the open tray. With Reduce Motion enabled, the tray skips the morph and `triggerProgress` switches between 0 and 1.
 
 ## `TrayNavigationOptions`
 
