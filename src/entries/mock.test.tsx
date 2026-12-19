@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { Button, Text } from 'react-native';
+import type { SharedValue } from 'react-native-reanimated';
 import { fireEvent, render, renderHook } from '@testing-library/react-native';
 import * as choreography from 'react-native-screen-choreography';
 import * as core from 'react-native-screen-choreography/core';
@@ -54,6 +55,7 @@ test.each(['list', false] as const)(
     const onFocus = jest.fn();
     const onBlur = jest.fn();
     const onDismiss = jest.fn();
+    const triggerProgress = { value: 0 } as SharedValue<number>;
     function Launcher() {
       const tray = Tray.useTray();
       const depth = Tray.useTrayState((state) => state.depth);
@@ -100,7 +102,11 @@ test.each(['list', false] as const)(
     const result = render(
       <Tray.Provider>
         <Launcher />
-        <Tray.Stack onDismiss={onDismiss}>
+        <Tray.Stack
+          onDismiss={onDismiss}
+          triggerProgress={triggerProgress}
+          overlay={<Text>Player controls</Text>}
+        >
           <>
             <Tray.Screen name="list" component={List} />
             <Tray.Screen name="detail" component={Detail} />
@@ -110,6 +116,8 @@ test.each(['list', false] as const)(
     );
     expect(result.queryByText('Count 0')).toBeNull();
     fireEvent.press(result.getByText('Open (0)'));
+    expect(triggerProgress.value).toBe(trigger ? 1 : 0);
+    expect(result.getByText('Player controls')).toBeTruthy();
     fireEvent.press(result.getByText('Count 0'));
     fireEvent.press(result.getByText('Show detail'));
     expect(result.getByText('Hello (2)')).toBeTruthy();
@@ -120,6 +128,8 @@ test.each(['list', false] as const)(
     expect(onFocus).toHaveBeenCalledTimes(2);
     fireEvent.press(result.getByLabelText('Close tray'));
     expect(result.getByText('Open (0)')).toBeTruthy();
+    expect(triggerProgress.value).toBe(0);
+    expect(result.getByText('Player controls')).toBeTruthy();
     expect(result.queryByText('Count 1')).toBeNull();
     expect(onDismiss).toHaveBeenCalledTimes(1);
   }

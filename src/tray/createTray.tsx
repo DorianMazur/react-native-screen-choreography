@@ -4,7 +4,6 @@ import React, {
   useCallback,
   useContext,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -27,7 +26,7 @@ import {
   ModalBottomSheet,
   type BottomSheetProps,
 } from '@swmansion/react-native-bottom-sheet';
-import { Portal, PortalProvider } from 'react-native-teleport';
+import { PortalProvider } from 'react-native-teleport';
 import Animated, {
   useAnimatedReaction,
   useAnimatedStyle,
@@ -172,7 +171,6 @@ export function createTray<P extends TrayParamList>() {
       throw new Error('Tray.Trigger must be used inside its Tray.Provider.');
     const viewRef = useRef<React.ComponentRef<typeof View> | null>(null);
     const [token] = useState(() => Symbol(id));
-    const portalId = useId();
     const latest = useRef({
       id,
       style,
@@ -206,44 +204,50 @@ export function createTray<P extends TrayParamList>() {
         },
       });
     }, [triggers, id, token]);
-    const portalState = useSyncExternalStore(
+    const surface = useSyncExternalStore(
       triggers.subscribe,
-      () => triggers.getPortalState(token),
-      () => triggers.getPortalState(token)
+      () => triggers.getSurface(token),
+      () => triggers.getSurface(token)
     );
-    const { hidden, hostName, reserved } = portalState;
     const ownStyle = StyleSheet.flatten(style);
     const fillHeight = ownStyle?.height != null && ownStyle.height !== 'auto';
+    const opacity = ownStyle?.opacity ?? 1;
+    // An absolutely positioned child starts inside the trigger's border.
+    const leftBorder = ownStyle?.borderLeftWidth ?? ownStyle?.borderWidth ?? 0;
+    const bottomBorder =
+      ownStyle?.borderBottomWidth ?? ownStyle?.borderWidth ?? 0;
+    const container = useAnimatedStyle(() => {
+      const frame = surface?.value;
+      if (!frame) return { opacity: 0 };
+      return {
+        ...frame,
+        left: frame.left - leftBorder,
+        bottom: frame.bottom - bottomBorder,
+        opacity: 1,
+      };
+    });
+    const visibility = useAnimatedStyle(() => ({
+      opacity: surface && !surface.value ? 0 : opacity,
+    }));
     return (
-      <View
+      <Animated.View
         ref={viewRef}
         collapsable={false}
-        style={[
-          style,
-          reserved && {
-            width: reserved.width,
-            height: reserved.height,
-          },
-          hidden && styles.hiddenTrigger,
-        ]}
-        pointerEvents={hidden ? 'none' : undefined}
-        accessibilityElementsHidden={hidden}
-        importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
+        style={[style, surface && styles.activeTrigger, visibility]}
+        pointerEvents={surface ? 'none' : undefined}
+        accessibilityElementsHidden={!!surface}
+        importantForAccessibility={surface ? 'no-hide-descendants' : 'auto'}
       >
-        <Portal
-          hostName={hostName}
-          name={`tray-trigger-portal:${portalId}`}
-          style={
-            hostName
-              ? styles.teleportedTrigger
-              : fillHeight
-                ? styles.fillHeight
-                : undefined
-          }
-        >
+        {surface && (
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.triggerSurface, container]}
+          />
+        )}
+        <View style={fillHeight ? styles.fillHeight : undefined}>
           {children}
-        </Portal>
-      </View>
+        </View>
+      </Animated.View>
     );
   }
 
@@ -411,24 +415,44 @@ export function createTray<P extends TrayParamList>() {
                 >
                   {declaration.content}
                 </View>
-                {isPresented && (
-                  <NativeOverlay modal>
-                    <TrayChoreography key={state.session}>
-                      <TrayHost
-                        key={state.session}
-                        {...declaration.options}
-                        screens={declaration.screens}
-                        state={state}
-                        dispatch={dispatch}
-                        tray={tray}
-                        trigger={activeTrigger}
-                        triggers={triggers}
-                        screenContext={ScreenContext}
-                        keyboardContext={KeyboardContext}
-                        navigationContext={Context}
-                        bindNavigation={bindNavigation}
-                      />
-                    </TrayChoreography>
+                {(isPresented || declaration.options.overlay != null) && (
+                  <NativeOverlay modal={isPresented}>
+                    <View
+                      style={styles.fill}
+                      pointerEvents="box-none"
+                      accessibilityViewIsModal={isPresented}
+                      onAccessibilityEscape={
+                        isPresented
+                          ? () => {
+                              if (
+                                state.entries.length > 1 ||
+                                !declaration.options.dismissDisabled
+                              )
+                                tray.back();
+                            }
+                          : undefined
+                      }
+                    >
+                      {isPresented && (
+                        <TrayChoreography key={state.session}>
+                          <TrayHost
+                            key={state.session}
+                            {...declaration.options}
+                            screens={declaration.screens}
+                            state={state}
+                            dispatch={dispatch}
+                            tray={tray}
+                            trigger={activeTrigger}
+                            triggers={triggers}
+                            screenContext={ScreenContext}
+                            keyboardContext={KeyboardContext}
+                            navigationContext={Context}
+                            bindNavigation={bindNavigation}
+                          />
+                        </TrayChoreography>
+                      )}
+                      {declaration.options.overlay}
+                    </View>
                   </NativeOverlay>
                 )}
               </ScreenContext.Provider>
@@ -471,6 +495,7 @@ function TrayHost<P extends TrayParamList>({
   backgroundColor = '#ffffff',
   textColor = '#18181b',
   backdropColor = DEFAULT_BACKDROP_COLOR,
+  triggerProgress,
   renderHeader: stackRenderHeader,
   handleVisible: stackHandleVisible = true,
   dismissDisabled = false,
@@ -1093,77 +1118,69 @@ function TrayHost<P extends TrayParamList>({
 
   return (
     <KeyboardContext.Provider value={keyboardState}>
-      <View
-        style={styles.fill}
-        pointerEvents="box-none"
-        accessibilityViewIsModal
-        onAccessibilityEscape={() => {
-          if (canGoBack || !dismissDisabled) tray.back();
-        }}
-      >
-        {trigger ? (
-          <TrayTriggerSheet
-            trigger={trigger}
-            triggers={triggers}
-            windowWidth={width}
-            windowHeight={height}
-            phase={state.phase}
-            closeSource={state.closeSource}
-            session={state.session}
-            dispatch={dispatch}
-            animation={animation}
-            reducedMotion={reducedMotion}
-            hasMeasured={hasMeasured}
-            intrinsic={intrinsic}
-            appearance={appearance}
-            headerHeight={headerHeight}
-            cardHeight={cardHeight}
-            expansion={visualExpansion}
-            margin={margin}
-            floatingBottomInset={floatingBottomInset}
-            keyboardGap={keyboardGap}
-            keyboardProgress={keyboardProgress}
-            keyboardHeight={keyboardHeight}
-            backgroundColor={backgroundColor}
-            backdropColor={backdropColor}
-            backdrop={backdrop}
-            sheetProps={sheetProps}
-          >
-            {cardInner}
-          </TrayTriggerSheet>
-        ) : (
-          <>
-            {backdrop}
-            <BottomSheetProvider>
-              <ModalBottomSheet
-                {...sheetProps}
-                index={state.phase === 'closing' ? 0 : 1}
-                animateIn={!reducedMotion}
-                scrimColor={backdropColor}
-                scrimOpacities={[0, 1]}
+      {trigger ? (
+        <TrayTriggerSheet
+          trigger={trigger}
+          triggerProgress={triggerProgress}
+          triggers={triggers}
+          windowWidth={width}
+          windowHeight={height}
+          phase={state.phase}
+          closeSource={state.closeSource}
+          session={state.session}
+          dispatch={dispatch}
+          animation={animation}
+          reducedMotion={reducedMotion}
+          hasMeasured={hasMeasured}
+          intrinsic={intrinsic}
+          appearance={appearance}
+          headerHeight={headerHeight}
+          cardHeight={cardHeight}
+          expansion={visualExpansion}
+          margin={margin}
+          floatingBottomInset={floatingBottomInset}
+          keyboardGap={keyboardGap}
+          keyboardProgress={keyboardProgress}
+          keyboardHeight={keyboardHeight}
+          backgroundColor={backgroundColor}
+          backdropColor={backdropColor}
+          backdrop={backdrop}
+          sheetProps={sheetProps}
+        >
+          {cardInner}
+        </TrayTriggerSheet>
+      ) : (
+        <>
+          {backdrop}
+          <BottomSheetProvider>
+            <ModalBottomSheet
+              {...sheetProps}
+              index={state.phase === 'closing' ? 0 : 1}
+              animateIn={!reducedMotion}
+              scrimColor={backdropColor}
+              scrimOpacities={[0, 1]}
+            >
+              <Animated.View
+                style={[styles.card, { backgroundColor }, cardGeometry]}
               >
-                <Animated.View
-                  style={[styles.card, { backgroundColor }, cardGeometry]}
-                >
-                  {cardInner}
-                </Animated.View>
-              </ModalBottomSheet>
-            </BottomSheetProvider>
-          </>
-        )}
-        {/* Keep the full-screen surface behind translucent keyboards without
+                {cardInner}
+              </Animated.View>
+            </ModalBottomSheet>
+          </BottomSheetProvider>
+        </>
+      )}
+      {/* Keep the full-screen surface behind translucent keyboards without
           adding the covered area to the sheet's content detent. */}
-        <Animated.View
-          pointerEvents="none"
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          style={[
-            styles.keyboardBackground,
-            { backgroundColor },
-            keyboardBackground,
-          ]}
-        />
-      </View>
+      <Animated.View
+        pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={[
+          styles.keyboardBackground,
+          { backgroundColor },
+          keyboardBackground,
+        ]}
+      />
     </KeyboardContext.Provider>
   );
 }
@@ -1561,9 +1578,10 @@ const styles = StyleSheet.create({
   app: { flex: 1 },
   fill: { ...StyleSheet.absoluteFill },
   card: { overflow: 'hidden' },
-  hiddenTrigger: { opacity: 0 },
   fillHeight: { height: '100%' },
-  teleportedTrigger: { ...StyleSheet.absoluteFill },
+  // Leave the original fill intact until the first animated frame paints.
+  activeTrigger: { overflow: 'visible' },
+  triggerSurface: { position: 'absolute', direction: 'ltr' },
   centered: { alignSelf: 'center' },
   headers: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
   handle: {
