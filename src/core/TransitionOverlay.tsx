@@ -4,120 +4,125 @@ import type { SharedValue } from 'react-native-reanimated';
 import type {
   ElementMetrics,
   ElementTransitionPair,
+  SharedElementTransitionSide,
   TransitionAnchor,
   TransitionSessionData,
 } from '../types';
 
-// Settlement keeps renderer inputs and host identity, never endpoint refs.
-export type OverlayPresentation = Omit<TransitionSessionData, 'pairs'> & {
+// Android keeps these inputs while the portals move home. Never retain endpoint
+// registrations or native validation refs in the renderer tree.
+export type OverlayPresentation = Pick<
+  TransitionSessionData,
+  'id' | 'groupId' | 'targetScreenId' | 'direction'
+> & {
+  anchors: Partial<Record<string, TransitionAnchor>>;
   pairs: Array<
-    Omit<ElementTransitionPair, 'source' | 'target'> & {
-      source: Pick<ElementTransitionPair['source'], 'screenId'>;
-      target: Pick<ElementTransitionPair['target'], 'screenId'>;
+    Pick<ElementTransitionPair, 'id' | 'transition'> & {
+      source: SharedElementTransitionSide;
+      target: SharedElementTransitionSide;
     }
   >;
 };
 
-export function retainOverlayPresentation(
+export function createOverlayPresentation(
   session: TransitionSessionData
-): OverlayPresentation {
+): OverlayPresentation | null {
+  if (
+    !session.pairs.length ||
+    session.reducedMotion ||
+    (session.state !== 'preparing' && session.state !== 'active')
+  )
+    return null;
+  const anchors: Partial<Record<string, TransitionAnchor>> =
+    Object.create(null);
+  const backward = session.direction === 'backward';
+  const pairs = session.pairs.map((pair) => {
+    const { sourceMetrics, targetMetrics } = pair;
+    anchors[pair.id] = {
+      collapsed: anchorMetrics(backward ? targetMetrics : sourceMetrics),
+      expanded: anchorMetrics(backward ? sourceMetrics : targetMetrics),
+    };
+    return {
+      id: pair.id,
+      transition: pair.transition,
+      source: {
+        screenId: pair.source.screenId,
+        metrics: sourceMetrics,
+        style: pair.sourcePresentation.style,
+        metadata: pair.sourcePresentation.metadata,
+      },
+      target: {
+        screenId: pair.target.screenId,
+        metrics: targetMetrics,
+        style: pair.targetPresentation.style,
+        metadata: pair.targetPresentation.metadata,
+      },
+    };
+  });
   return {
     id: session.id,
     groupId: session.groupId,
-    sourceScreenId: session.sourceScreenId,
     targetScreenId: session.targetScreenId,
-    state: session.state,
     direction: session.direction,
-    progress: session.progress,
-    reducedMotion: session.reducedMotion,
-    pairs: session.pairs.map((pair) => ({
-      id: pair.id,
-      source: { screenId: pair.source.screenId },
-      target: { screenId: pair.target.screenId },
-      sourceMetrics: pair.sourceMetrics,
-      targetMetrics: pair.targetMetrics,
-      sourcePresentation: pair.sourcePresentation,
-      targetPresentation: pair.targetPresentation,
-      transition: pair.transition,
-    })),
+    anchors,
+    pairs: pairs.sort(
+      (a, b) => (a.transition.zIndex ?? 0) - (b.transition.zIndex ?? 0)
+    ),
   };
 }
 
 interface TransitionOverlayProps {
-  session: OverlayPresentation | null;
+  presentation: OverlayPresentation | null;
   progress: SharedValue<number>;
+  readySessionId?: string;
+  timing?: TransitionSessionData['presentationTiming'];
   onReady?: (sessionId: string) => void;
 }
 
 export function TransitionOverlay({
-  session,
+  presentation,
   progress,
+  readySessionId,
+  timing,
   onReady,
 }: TransitionOverlayProps) {
-  const pairs = session?.pairs;
-  const direction = session?.direction;
-  const anchors = useMemo(() => {
-    const geometry: Partial<Record<string, TransitionAnchor>> =
-      Object.create(null);
-    const backward = direction === 'backward';
-    for (const pair of pairs ?? []) {
-      geometry[pair.id] = {
-        collapsed: anchorMetrics(
-          backward ? pair.targetMetrics : pair.sourceMetrics
-        ),
-        expanded: anchorMetrics(
-          backward ? pair.sourceMetrics : pair.targetMetrics
-        ),
-      };
-    }
-    return geometry;
-  }, [pairs, direction]);
-  const id = session?.id;
-  const hasPairs = Boolean(session?.pairs.length);
-  // Hosts mount empty while preparing; content arrives with the active commit.
-  const active = session?.state === 'active';
-  const timing = session?.presentationTiming;
+  const hasHosts = presentation !== null;
+  // Attachment and content transfer have separate commits, even when the
+  // receiving hosts and all renderer inputs stay the same.
   useLayoutEffect(() => {
-    if (timing && hasPairs && !session?.reducedMotion) {
+    if (timing && hasHosts) {
       timing.hostsCommitAtMs ??= globalThis.performance.now();
-      if (active) timing.contentCommitAtMs ??= globalThis.performance.now();
+      if (readySessionId)
+        timing.contentCommitAtMs ??= globalThis.performance.now();
     }
-    if (id && hasPairs && active) onReady?.(id);
-  }, [id, hasPairs, active, onReady, timing, session?.reducedMotion]);
-  if (!session || !hasPairs || session.reducedMotion) return null;
-  return (
-    <View pointerEvents="none" style={styles.overlay}>
-      {[...session.pairs]
-        .sort((a, b) => (a.transition.zIndex ?? 0) - (b.transition.zIndex ?? 0))
-        .map((pair) => {
+    if (readySessionId) onReady?.(readySessionId);
+  }, [readySessionId, hasHosts, onReady, timing]);
+
+  return useMemo(() => {
+    if (!presentation) return null;
+    return (
+      <View pointerEvents="none" style={styles.overlay}>
+        {presentation.pairs.map((pair) => {
           const Renderer = pair.transition.renderer;
           return (
             <Renderer
-              key={`${session.id}:${pair.id}`}
+              key={`${presentation.id}:${pair.id}`}
               id={pair.id}
-              groupId={session.groupId}
+              groupId={presentation.groupId}
               progress={progress}
-              anchors={anchors}
-              direction={session.direction}
+              anchors={presentation.anchors}
+              direction={presentation.direction}
               zIndex={pair.transition.zIndex ?? 0}
-              source={{
-                screenId: pair.source.screenId,
-                metrics: pair.sourceMetrics,
-                style: pair.sourcePresentation.style,
-                metadata: pair.sourcePresentation.metadata,
-              }}
-              target={{
-                screenId: pair.target.screenId,
-                metrics: pair.targetMetrics,
-                style: pair.targetPresentation.style,
-                metadata: pair.targetPresentation.metadata,
-              }}
+              source={pair.source}
+              target={pair.target}
             />
           );
         })}
-    </View>
-  );
+      </View>
+    );
+  }, [presentation, progress]);
 }
+
 const styles = StyleSheet.create({
   overlay: { ...StyleSheet.absoluteFill, zIndex: 9999 },
 });

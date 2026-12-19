@@ -3,7 +3,10 @@ import {
   render as renderComponent,
   type RenderResult,
 } from '@testing-library/react-native/pure';
-import { TransitionOverlay } from './TransitionOverlay';
+import {
+  createOverlayPresentation,
+  TransitionOverlay,
+} from './TransitionOverlay';
 import { makeTransition } from '../transitions/makeTransition';
 import type {
   TransitionSessionData,
@@ -11,7 +14,7 @@ import type {
   SharedElementTransitionRendererProps,
 } from '../types';
 
-test('the active overlay acknowledges the session and renders its captured metadata', async () => {
+test('activation acknowledges content without rendering the prepared hosts again', async () => {
   const renderer = jest.fn(
     (_props: SharedElementTransitionRendererProps) => null
   );
@@ -20,7 +23,7 @@ test('the active overlay acknowledges the session and renders its captured metad
   const session = {
     id: 's',
     groupId: 'g',
-    state: 'active',
+    state: 'preparing',
     direction: 'forward',
     pairs: [
       {
@@ -36,18 +39,30 @@ test('the active overlay acknowledges the session and renders its captured metad
     ],
   } as unknown as TransitionSessionData;
   const onReady = jest.fn();
-  let tree!: RenderResult;
-
-  tree = renderComponent(
-    <TransitionOverlay
-      session={session}
-      progress={{ value: 0 } as TransitionSessionData['progress']}
-      onReady={onReady}
-    />
-  );
-
-  expect(onReady).toHaveBeenCalledWith('s');
+  const timing = {
+    publishedAtMs: performance.now(),
+    hostsCommitAtMs: null,
+    contentCommitAtMs: null,
+    acknowledgedAtMs: null,
+  };
+  const props = {
+    presentation: createOverlayPresentation(session),
+    progress: { value: 0 } as TransitionSessionData['progress'],
+    timing,
+    onReady,
+  };
+  const tree = renderComponent(<TransitionOverlay {...props} />);
+  expect(onReady).not.toHaveBeenCalled();
+  expect(timing.hostsCommitAtMs).toEqual(expect.any(Number));
+  expect(timing.contentCommitAtMs).toBeNull();
   expect(renderer.mock.calls[0]![0].source.metadata).toBe('captured');
+
+  await act(async () =>
+    tree.rerender(<TransitionOverlay {...props} readySessionId={session.id} />)
+  );
+  expect(timing.contentCommitAtMs).toEqual(expect.any(Number));
+  expect(onReady).toHaveBeenCalledWith('s');
+  expect(renderer).toHaveBeenCalledTimes(1);
   await act(async () => tree.unmount());
 });
 
@@ -65,9 +80,9 @@ test.each(['forward', 'backward'] as const)(
     });
     const collapsed = { pageX: 10, pageY: 20, width: 30, height: 40 };
     const expanded = { pageX: 50, pageY: 60, width: 70, height: 80 };
-    const pair = (id: string) => ({
+    const pair = (id: string, zIndex = 0) => ({
       id,
-      transition,
+      transition: { ...transition, zIndex },
       source: {
         id,
         screenId: 'from',
@@ -89,17 +104,24 @@ test.each(['forward', 'backward'] as const)(
     });
     let session = {
       id: 'first',
+      state: 'active',
       groupId: 'group',
       direction,
-      pairs: [pair('hero'), pair('__proto__')],
+      pairs: [pair('hero', 1), pair('__proto__')],
     } as unknown as TransitionSessionData;
     const progress = { value: 0.5 } as TransitionSessionData['progress'];
+    const overlay = () => (
+      <TransitionOverlay
+        readySessionId={session.id}
+        presentation={createOverlayPresentation(session)}
+        progress={progress}
+      />
+    );
     let tree!: RenderResult;
     try {
-      tree = renderComponent(
-        <TransitionOverlay session={session} progress={progress} />
-      );
+      tree = renderComponent(overlay());
 
+      expect([...received.keys()]).toEqual(['__proto__', 'hero']);
       const anchors = received.get('hero')!.anchors!;
       expect(Object.keys(anchors)).toEqual(['hero', '__proto__']);
       expect(anchors.hero).toEqual({ collapsed, expanded });
@@ -116,11 +138,7 @@ test.each(['forward', 'backward'] as const)(
         ...session,
         pairs: session.pairs.map((p) => ({ ...p, targetMetrics: refreshed })),
       };
-      await act(async () => {
-        tree.rerender(
-          <TransitionOverlay session={session} progress={progress} />
-        );
-      });
+      await act(async () => tree.rerender(overlay()));
       const updated = received.get('hero')!;
       expect(updated.anchors).not.toBe(anchors);
       expect(
@@ -132,11 +150,7 @@ test.each(['forward', 'backward'] as const)(
       expect(anchors.hero).toEqual({ collapsed, expanded });
 
       session = { ...session, id: 'second', pairs: [pair('other')] };
-      await act(async () => {
-        tree.rerender(
-          <TransitionOverlay session={session} progress={progress} />
-        );
-      });
+      await act(async () => tree.rerender(overlay()));
       expect(Object.keys(received.get('other')!.anchors!)).toEqual(['other']);
     } finally {
       await act(async () => tree?.unmount());

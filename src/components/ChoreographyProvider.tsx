@@ -34,7 +34,7 @@ import { TransitionCoordinator } from '../core/TransitionCoordinator';
 import { hasFabricLayoutCapture } from '../core/fabricLayout';
 import {
   TransitionOverlay,
-  retainOverlayPresentation,
+  createOverlayPresentation,
   type OverlayPresentation,
 } from '../core/TransitionOverlay';
 import {
@@ -110,8 +110,12 @@ interface OverlayWaiter {
 }
 
 type OverlayState =
-  | { session: TransitionSessionData; handingOff: false }
-  | { session: OverlayPresentation; handingOff: true }
+  | {
+      session: TransitionSessionData;
+      presentation: OverlayPresentation | null;
+      handingOff: false;
+    }
+  | { session?: never; presentation: OverlayPresentation; handingOff: true }
   | null;
 
 function resolveDebugConfig(debug: ChoreographyDebugConfig | undefined) {
@@ -169,17 +173,18 @@ export function ChoreographyProvider({
     useState<TransitionSessionData | null>(null);
   const [overlay, setOverlay] = useState<OverlayState>(null);
   const overlayRef = useRef<OverlayState>(null);
-  const overlaySession = overlay?.session ?? null;
+  const liveSession = overlay?.session;
+  const overlaySession = liveSession ?? overlay?.presentation;
   const overlayHandoffSessionId = overlay?.handingOff
-    ? overlay.session.id
+    ? overlay.presentation.id
     : null;
   const updateOverlay = useCallback(
     (next: OverlayState) => {
       const previous = overlayRef.current;
       const previousHandoffId = previous?.handingOff
-        ? previous.session.id
+        ? previous.presentation.id
         : null;
-      const nextHandoffId = next?.handingOff ? next.session.id : null;
+      const nextHandoffId = next?.handingOff ? next.presentation.id : null;
       if (previousHandoffId !== nextHandoffId) {
         if (previousHandoffId)
           navigationController.completeOverlayHandoff(previousHandoffId);
@@ -197,16 +202,14 @@ export function ChoreographyProvider({
   const [pendingSourceScreenId, setPendingSourceScreenId] = useState<
     string | null
   >(null);
-  // Preparing mounts empty overlay hosts so native can attach them first.
-  const isOverlayActive =
-    (overlaySession?.state === 'active' ||
-      overlaySession?.state === 'preparing') &&
-    overlaySession.pairs.length > 0 &&
-    !overlaySession.reducedMotion;
+  const isOverlayActive = overlay?.presentation != null;
+  // Reduced motion still acknowledges content committed directly to its endpoint.
+  const readySessionId =
+    liveSession?.state === 'active' && liveSession.pairs.length
+      ? liveSession.id
+      : undefined;
   const preparingSession =
-    overlay?.handingOff === false && overlay.session.state === 'preparing'
-      ? overlay.session
-      : null;
+    liveSession?.state === 'preparing' ? liveSession : null;
   const activeSessionRef = useRef<TransitionSessionData | null>(null);
   const hostPresentedSessionIdRef = useRef<string | null>(null);
   const overlayContentReadySessionIdRef = useRef<string | null>(null);
@@ -313,21 +316,27 @@ export function ChoreographyProvider({
       }
       const previousSession = activeSessionRef.current;
       activeSessionRef.current = session;
-      const retainOverlay =
+      const current = overlayRef.current;
+      if (session) {
+        // Activation reuses the prepared pairs. Fabric geometry changes replace
+        // the array, so all renderers see updated anchors in the same commit.
+        const presentation =
+          current?.presentation &&
+          current.session?.id === session.id &&
+          current.session.pairs === session.pairs
+            ? current.presentation
+            : createOverlayPresentation(session);
+        updateOverlay({ session, presentation, handingOff: false });
+      } else if (
         Platform.OS === 'android' &&
-        !session &&
-        previousSession != null &&
-        previousSession.pairs.length > 0 &&
-        !previousSession.reducedMotion;
-      if (retainOverlay) {
-        // Fabric removes deleted hosts before updating their retained portals.
-        // Keep hosts attached until native confirms that their content has left.
-        updateOverlay({
-          session: retainOverlayPresentation(previousSession),
-          handingOff: true,
-        });
-      } else if (session || !overlayRef.current?.handingOff) {
-        updateOverlay(session ? { session, handingOff: false } : null);
+        current?.presentation &&
+        !current.handingOff
+      ) {
+        // Keep only the mounted renderer inputs until native confirms that the
+        // retained content has left. The live registrations can be released now.
+        updateOverlay({ presentation: current.presentation, handingOff: true });
+      } else if (!current?.handingOff) {
+        updateOverlay(null);
       }
       // Screens treat preparing like measuring; skip an app-wide render.
       if (session?.state !== 'preparing') setActiveSession(session);
@@ -816,7 +825,7 @@ export function ChoreographyProvider({
       const current = overlayRef.current;
       if (
         !current?.handingOff ||
-        current.session.id !== sessionId ||
+        current.presentation.id !== sessionId ||
         activeSessionRef.current
       )
         return;
@@ -1000,9 +1009,7 @@ export function ChoreographyProvider({
                 <IncomingGroupsContext.Provider value={incomingGroups}>
                   {children}
                 </IncomingGroupsContext.Provider>
-                <TransitionHostPortal
-                  active={Boolean(isOverlayActive && overlaySession)}
-                >
+                <TransitionHostPortal active={isOverlayActive}>
                   <NativeTransitionHost
                     returnTargetScreenId={
                       overlaySession?.direction === 'backward'
@@ -1014,16 +1021,18 @@ export function ChoreographyProvider({
                     ownership={progressOwnership}
                     progress={progress}
                     sessionId={overlaySession?.id}
-                    presentation={overlaySession?.presentation}
+                    presentation={liveSession?.presentation}
                     onPresentationFailed={handlePresentationFailed}
-                    active={Boolean(isOverlayActive && overlaySession)}
+                    active={isOverlayActive}
                     onPresentationReady={handleHostPresentationReady}
                     onAttached={handleHostAttached}
                     settlementSessionId={overlayHandoffSessionId ?? undefined}
                     onSettled={handleHostSettled}
                   >
                     <TransitionOverlay
-                      session={overlaySession}
+                      presentation={overlay?.presentation ?? null}
+                      readySessionId={readySessionId}
+                      timing={liveSession?.presentationTiming}
                       progress={progress}
                       onReady={handleOverlayReady}
                     />

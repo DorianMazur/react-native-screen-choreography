@@ -11,20 +11,7 @@ import type {
   Transition,
   TransitionRendererProps,
   SharedElementTransitionRendererProps,
-  SharedElementTransitionSide,
 } from '../types';
-
-interface TransitionAdapterSide extends SharedElementTransitionSide {
-  metadata?: unknown;
-}
-
-interface TransitionAdapterRendererProps extends Omit<
-  SharedElementTransitionRendererProps,
-  'source' | 'target'
-> {
-  source: TransitionAdapterSide;
-  target: TransitionAdapterSide;
-}
 
 export interface MakeTransitionOptions {
   /** Must render the supplied host children exactly once throughout the session. */
@@ -49,19 +36,7 @@ export function makeTransition({
     source,
     target,
     anchors,
-  }: TransitionAdapterRendererProps) {
-    const sourceSide = {
-      screenId: source.screenId,
-      metrics: source.metrics,
-      style: source.style,
-      metadata: source.metadata,
-    };
-    const targetSide = {
-      screenId: target.screenId,
-      metrics: target.metrics,
-      style: target.style,
-      metadata: target.metadata,
-    };
+  }: SharedElementTransitionRendererProps) {
     const hostName = getLiveOverlayHostName(
       source.screenId,
       target.screenId,
@@ -77,8 +52,8 @@ export function makeTransition({
         direction={direction}
         zIndex={rendererZIndex}
         anchors={anchors}
-        source={sourceSide}
-        target={targetSide}
+        source={source}
+        target={target}
       >
         <PortalHost name={hostName} style={styles.liveHost}>
           <View

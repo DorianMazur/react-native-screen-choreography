@@ -40,6 +40,7 @@ jest.mock(
 // The overlay never commits its content, as when the JS thread is busy past
 // the overlay-readiness window.
 jest.mock('../core/TransitionOverlay', () => ({
+  ...jest.requireActual('../core/TransitionOverlay'),
   TransitionOverlay: () => null,
 }));
 
