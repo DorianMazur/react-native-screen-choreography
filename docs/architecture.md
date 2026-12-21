@@ -410,6 +410,11 @@ container attaches to the Fabric anchor so the entire tray moves with its screen
 On Android, the navigator handles hardware Back when it detaches the screen or
 blocks focus on its descendants. The tray stays open in both cases.
 
+On iOS, covering a screen while its sheet is moving cancels the sheet's settlement
+event. The tray then settles once the sheet reports its target position on several
+consecutive frames. Keyboard height is measured from the window, so the tray
+subtracts any space below its provider, such as a tab bar.
+
 Each entry has one live React instance. Previous entries stay mounted for Back;
 popped or replaced entries remain until their transition finishes. Native sheet
 settlement releases the whole stack. Pushes normally require an open, idle stack.

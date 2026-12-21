@@ -13,6 +13,7 @@ import React, {
 import {
   AccessibilityInfo,
   Keyboard,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -31,6 +32,7 @@ import Animated, {
   useAnimatedStyle,
   useDerivedValue,
   useReducedMotion,
+  useEvent,
   useSharedValue,
 } from 'react-native-reanimated';
 import type { SharedValue } from 'react-native-reanimated';
@@ -45,6 +47,8 @@ import {
 } from './TrayChoreography';
 import { readTrayDeclaration } from './declarations';
 import { useTrayKeyboard } from './useTrayKeyboard';
+import { useTrayBottomOffset } from './useTrayBottomOffset';
+import { useTraySheetArrival } from './useTraySheetArrival';
 import { TrayTriggerSheet } from './TrayTriggerSheet';
 import { useTrayNativeSheet } from './useTrayNativeSheet';
 import { useTrayFocusEffect } from './useTrayFocusEffect';
@@ -504,11 +508,33 @@ function TrayHost<P extends TrayParamList>({
   const { height, width } = viewport ?? windowSize;
   const DiagnosticObserver = useContext(TrayDiagnosticsContext)?.Observer;
   const keyboard = useTrayKeyboard();
+  const bottomOffset = useTrayBottomOffset(keyboard.isVisible);
   const nativeSheet = useTrayNativeSheet();
+  const handleArrival = useCallback(
+    (session: number, index: 0 | 1) => {
+      dispatch({ type: 'settled', session, index });
+      // Replace the cancelled opening once the screen returns.
+      if (index === 1) nativeSheet.reopen();
+    },
+    [dispatch, nativeSheet]
+  );
+  const trackArrival = useTraySheetArrival(state, handleArrival);
+  const handlePositionChange = useEvent<{ position: number; index: number }>(
+    (event) => {
+      'worklet';
+      trackArrival(event.index);
+    },
+    ['onPositionChange']
+  );
   const isBlockedSnap = (index: number) =>
     index === 0 && dismissDisabled && state.phase !== 'closing';
   const keyboardHeight = keyboard.height;
   const keyboardProgress = keyboard.progress;
+  // Only the part of the keyboard above the provider's bottom edge covers it.
+  const windowBottomOffset = bottomOffset.offset;
+  const keyboardOverlap = useDerivedValue(() =>
+    Math.max(0, keyboardHeight.value - windowBottomOffset)
+  );
   const keyboardState = useMemo(
     () => ({
       height: keyboardHeight,
@@ -586,7 +612,10 @@ function TrayHost<P extends TrayParamList>({
     : state.entries.length;
   const previousCanGoBack = previousDepth > 1;
   const fullScreen = screens[active.name]?.presentation === 'fullScreen';
-  const availableHeight = Math.max(0, height - keyboard.layoutHeight);
+  const availableHeight = Math.max(
+    0,
+    height - Math.max(0, keyboard.layoutHeight - windowBottomOffset)
+  );
   const safeBottomInset = keyboard.layoutHeight > 0 ? 0 : bottomInset;
   const margin = appearance === 'floating' ? horizontalInset : 0;
   const floatingBottomInset = appearance === 'floating' ? bottomInset : 0;
@@ -741,10 +770,10 @@ function TrayHost<P extends TrayParamList>({
     animation,
   ]);
   const sheetPosition = useAnimatedStyle(() => ({
-    bottom: keyboardHeight.value,
+    bottom: keyboardOverlap.value,
   }));
   const keyboardBackground = useAnimatedStyle(() => ({
-    height: keyboardHeight.value,
+    height: keyboardOverlap.value,
     opacity: Math.max(0, Math.min(1, visualExpansion.value)),
   }));
   const cardHeight = useDerivedValue(() => {
@@ -753,9 +782,9 @@ function TrayHost<P extends TrayParamList>({
     const liveGap =
       floatingBottomInset * (1 - keyboardProgress.value) +
       keyboardGap * keyboardProgress.value;
-    const liveAvailableHeight = Math.max(0, height - keyboardHeight.value);
+    const liveAvailableHeight = Math.max(0, height - keyboardOverlap.value);
     const keyboardCorrection =
-      -keyboardHeight.value * expanded -
+      -keyboardOverlap.value * expanded -
       (appearance === 'sheet' ? bottomInset * keyboardProgress.value : 0) *
         (1 - expanded);
     return Math.min(
@@ -783,7 +812,7 @@ function TrayHost<P extends TrayParamList>({
   const viewportSpace = useDerivedValue(
     () =>
       height -
-      keyboardHeight.value -
+      keyboardOverlap.value -
       topInset -
       bottomInset * (1 - keyboardProgress.value)
   );
@@ -1106,6 +1135,8 @@ function TrayHost<P extends TrayParamList>({
   return (
     <KeyboardContext.Provider value={keyboardState}>
       <View
+        ref={bottomOffset.viewRef}
+        collapsable={false}
         style={styles.fill}
         pointerEvents="box-none"
         onLayout={({ nativeEvent: { layout } }) => {
@@ -1119,6 +1150,7 @@ function TrayHost<P extends TrayParamList>({
           ) {
             setViewport({ width: layout.width, height: layout.height });
           }
+          bottomOffset.measure();
         }}
       >
         {trigger ? (
@@ -1144,7 +1176,8 @@ function TrayHost<P extends TrayParamList>({
             floatingBottomInset={floatingBottomInset}
             keyboardGap={keyboardGap}
             keyboardProgress={keyboardProgress}
-            keyboardHeight={keyboardHeight}
+            keyboardHeight={keyboardOverlap}
+            trackArrival={trackArrival}
             backgroundColor={backgroundColor}
             backdropColor={backdropColor}
             backdrop={backdrop}
@@ -1162,6 +1195,11 @@ function TrayHost<P extends TrayParamList>({
                 animateIn={!reducedMotion}
                 scrimColor={backdropColor}
                 scrimOpacities={[0, 1]}
+                onPositionChange={
+                  Platform.OS === 'ios'
+                    ? (handlePositionChange as unknown as BottomSheetProps['onPositionChange'])
+                    : undefined
+                }
               >
                 <Animated.View
                   style={[styles.card, { backgroundColor }, cardGeometry]}
