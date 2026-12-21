@@ -1,9 +1,10 @@
 import {
   useCallback,
-  useId,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type ReactNode,
 } from 'react';
@@ -12,13 +13,16 @@ import {
   BottomSheet,
   type BottomSheetProps,
 } from '@swmansion/react-native-bottom-sheet';
-import { PortalHost } from 'react-native-teleport';
 import Animated, {
+  LayoutAnimationConfig,
   ReduceMotion,
   cancelAnimation,
   interpolate,
   interpolateColor,
+  startMapper,
+  stopMapper,
   useAnimatedStyle,
+  useDerivedValue,
   useEvent,
   useSharedValue,
   withSpring,
@@ -32,12 +36,18 @@ import {
   type MeasurableTriggerNode,
   type TrayTriggerRegistry,
   type TrayTriggerSnapshot,
+  type TrayTriggerSurface,
 } from './trigger';
+
+// Crossfade the contents while the launcher and overlay share the same fill.
+// Leave the launcher in place until the overlay is completely opaque.
+const FADE_START = 0.3;
+const FADE_END = 0.46;
 
 function animateMorphValue(
   to: 0 | 1,
   animation: ResolvedTrayAnimation,
-  onComplete: (finished?: boolean) => void
+  onComplete?: (finished?: boolean) => void
 ) {
   if (animation.type === 'spring') {
     return withSpring(
@@ -60,6 +70,7 @@ function animateMorphValue(
 
 export interface TrayTriggerSheetProps {
   trigger: TrayTriggerSnapshot;
+  triggerProgress?: SharedValue<number>;
   triggers: TrayTriggerRegistry;
   windowWidth: number;
   windowHeight: number;
@@ -89,6 +100,7 @@ export interface TrayTriggerSheetProps {
 
 export function TrayTriggerSheet({
   trigger,
+  triggerProgress,
   triggers,
   windowWidth,
   windowHeight,
@@ -115,9 +127,6 @@ export function TrayTriggerSheet({
   sheetProps,
   children,
 }: TrayTriggerSheetProps) {
-  const portalScopeId = useId();
-  const portalHostName = `tray-trigger:${portalScopeId}:${session}`;
-
   // Freeze Reduce Motion once enabled for this session so toggling it off
   // while open never strands the sheet at morph progress 0.
   const [motionDisabled, setMotionDisabled] = useState(reducedMotion);
@@ -125,33 +134,49 @@ export function TrayTriggerSheet({
     if (reducedMotion) setMotionDisabled(true);
   }, [reducedMotion]);
   const skipMorph = reducedMotion || motionDisabled;
-  const morphEnabled = !skipMorph;
-
-  const [fallbackNativeClose, setFallbackNativeClose] = useState(false);
-  const [morphSettled, setMorphSettled] = useState(!morphEnabled);
+  const registered = useSyncExternalStore(triggers.subscribe, () =>
+    triggers.isRegistered(trigger.id, trigger.token)
+  );
+  const morphEnabled = !skipMorph && registered;
   const [reversalCount, setReversalCount] = useState(0);
 
-  const isProgrammaticClosing =
-    phase === 'closing' && closeSource !== 'drag' && !fallbackNativeClose;
+  const isProgrammaticClosing = phase === 'closing' && closeSource !== 'drag';
   const isDragClosing = phase === 'closing' && closeSource === 'drag';
-  const isMorphing =
-    morphEnabled &&
-    hasMeasured &&
-    (phase === 'opening' || isProgrammaticClosing || !morphSettled);
   const measuringTrigger = morphEnabled && !hasMeasured;
 
   const morphProgress = useSharedValue(morphEnabled ? 0 : 1);
   const sheetDragIndex = useSharedValue(1);
-  const triggerX = useSharedValue(trigger.rect.x);
-  const triggerY = useSharedValue(trigger.rect.y);
-  const triggerWidth = useSharedValue(trigger.rect.width);
-  const triggerHeight = useSharedValue(trigger.rect.height);
+  const triggerRect = useSharedValue(trigger.rect);
+  // A native drag can pick up an unfinished spring. Both factors are 1 at
+  // rest, so beginning a drag or releasing back to open needs no handoff.
+  const progress = useDerivedValue(() =>
+    skipMorph
+      ? 1
+      : Math.min(1, Math.max(0, morphProgress.value)) * sheetDragIndex.value
+  );
+  useEffect(() => {
+    if (!triggerProgress) return undefined;
+    // Declare the output so Reanimated orders existing companion styles
+    // after this write. A reaction would leave earlier subscribers a frame behind.
+    const mapper = startMapper(
+      () => {
+        'worklet';
+        triggerProgress.value = progress.value;
+      },
+      [progress],
+      [triggerProgress as SharedValue<unknown>]
+    );
+    return () => {
+      stopMapper(mapper);
+      triggerProgress.value = 0;
+    };
+  }, [progress, triggerProgress]);
   const hostRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const hostLeft = useSharedValue(0);
   const hostWidth = useSharedValue(windowWidth);
   const hostBottom = useSharedValue(windowHeight);
 
-  const syncHostRect = useCallback(() => {
+  const syncBounds = useCallback(() => {
     const rect = measureTriggerNode(
       hostRef.current as unknown as MeasurableTriggerNode | null
     );
@@ -164,9 +189,22 @@ export function TrayTriggerSheet({
       hostWidth.value = windowWidth;
       hostBottom.value = windowHeight;
     }
-  }, [hostLeft, hostWidth, hostBottom, windowWidth, windowHeight]);
+    // A window resize can move the launcher before a drag begins.
+    const fresh = triggers.capture(trigger.id, trigger.token);
+    if (fresh) triggerRect.value = fresh.rect;
+  }, [
+    hostLeft,
+    hostWidth,
+    hostBottom,
+    windowWidth,
+    windowHeight,
+    triggers,
+    trigger.id,
+    trigger.token,
+    triggerRect,
+  ]);
 
-  useLayoutEffect(syncHostRect, [syncHostRect]);
+  useLayoutEffect(syncBounds, [syncBounds]);
 
   const morphOpId = useRef(0);
   const morphOpened = useRef(!morphEnabled);
@@ -176,59 +214,24 @@ export function TrayTriggerSheet({
     latestAnimation.current = animation;
   }, [animation]);
 
-  const cancelMorph = useCallback(() => {
-    ++morphOpId.current;
-    cancelAnimation(morphProgress);
-  }, [morphProgress]);
-
   const handleMorphEnd = useCallback(
     (ownerSession: number, opId: number, to: number) => {
       if (ownerSession !== session || opId !== morphOpId.current) return;
-      if (to === 1) {
-        setMorphSettled(true);
-        dispatch({ type: 'settled', session: ownerSession, index: 1 });
-      } else {
-        dispatch({ type: 'settled', session: ownerSession, index: 0 });
-      }
+      dispatch({ type: 'settled', session: ownerSession, index: to });
     },
     [session, dispatch]
   );
 
-  // Settle opening immediately when Reduce Motion skips the open morph.
+  // Reduce Motion and a removed launcher both fall back to the native sheet.
+  // Its initial placement has no native opening acknowledgement.
   useLayoutEffect(() => {
-    if (!skipMorph) return;
-    setMorphSettled(true);
+    if (morphEnabled) return;
+    ++morphOpId.current;
     morphProgress.value = 1;
     if (phase === 'opening') {
       dispatch({ type: 'settled', session, index: 1 });
     }
-  }, [skipMorph, phase, session, dispatch, morphProgress]);
-
-  // Claim the single live trigger subtree once measured and teleport it into
-  // the morphing card's PortalHost while active. Release immediately on drag
-  // dismiss, native fallback, or session unmount so it returns to its slot.
-  const claimTrigger =
-    (!morphEnabled || hasMeasured) && !isDragClosing && !fallbackNativeClose;
-  const reservedWidth = trigger.rect.width;
-  const reservedHeight = trigger.rect.height;
-  useLayoutEffect(() => {
-    if (!claimTrigger) return undefined;
-    return triggers.claim(
-      trigger.id,
-      trigger.token,
-      morphEnabled ? portalHostName : undefined,
-      { width: reservedWidth, height: reservedHeight }
-    );
-  }, [
-    claimTrigger,
-    triggers,
-    trigger.id,
-    trigger.token,
-    morphEnabled,
-    portalHostName,
-    reservedWidth,
-    reservedHeight,
-  ]);
+  }, [morphEnabled, phase, session, dispatch, morphProgress]);
 
   // Open morph: starts immediately once initial content layout is measured.
   useLayoutEffect(() => {
@@ -240,7 +243,7 @@ export function TrayTriggerSheet({
     )
       return;
     morphOpened.current = true;
-    syncHostRect();
+    syncBounds();
     sheetDragIndex.value = 1;
     const opId = ++morphOpId.current;
     const ownerSession = session;
@@ -259,7 +262,7 @@ export function TrayTriggerSheet({
     session,
     morphProgress,
     sheetDragIndex,
-    syncHostRect,
+    syncBounds,
     handleMorphEnd,
   ]);
 
@@ -277,18 +280,7 @@ export function TrayTriggerSheet({
       dispatch({ type: 'settled', session, index: 0 });
       return;
     }
-    if (!triggers.isRegistered(trigger.id, trigger.token)) {
-      setFallbackNativeClose(true);
-      return;
-    }
-    syncHostRect();
-    const fresh = triggers.capture(trigger.id, trigger.token);
-    if (fresh) {
-      triggerX.value = fresh.rect.x;
-      triggerY.value = fresh.rect.y;
-      triggerWidth.value = fresh.rect.width;
-      triggerHeight.value = fresh.rect.height;
-    }
+    syncBounds();
     const opId = ++morphOpId.current;
     activeCloseOp.current = opId;
     const ownerSession = session;
@@ -306,15 +298,8 @@ export function TrayTriggerSheet({
     hasMeasured,
     reversalCount,
     session,
-    triggers,
-    trigger.id,
-    trigger.token,
-    triggerX,
-    triggerY,
-    triggerWidth,
-    triggerHeight,
     morphProgress,
-    syncHostRect,
+    syncBounds,
     handleMorphEnd,
     dispatch,
   ]);
@@ -335,149 +320,169 @@ export function TrayTriggerSheet({
     triggerBg !== backgroundColor;
   const rtl = I18nManager.isRTL;
 
-  const backdropStyle = useAnimatedStyle(() => {
-    if (measuringTrigger) return { opacity: 0 };
-    const value = isMorphing
-      ? Math.max(0, Math.min(1, morphProgress.value))
-      : Math.max(0, Math.min(1, sheetDragIndex.value));
-    return { opacity: value };
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: measuringTrigger
+      ? 0
+      : skipMorph
+        ? sheetDragIndex.value
+        : interpolate(progress.value, [FADE_START, 1], [0, 1], 'clamp'),
+  }));
+
+  // Keep the native content detent at its full size throughout the gesture.
+  // The moving sheet owns input and scrolling. Draw the surface in the
+  // stationary overlay so native translation cannot move its bottom edge.
+  const geometry = useDerivedValue(() => {
+    const m = progress.value;
+    const expanded = Math.max(0, Math.min(1, expansion.value));
+    const gap =
+      (floatingBottomInset * (1 - keyboardProgress.value) +
+        keyboardGap * keyboardProgress.value) *
+      (1 - expanded);
+    const inset = margin * (1 - expanded);
+    const width = Math.max(1, hostWidth.value - 2 * inset);
+    const height = Math.max(headerHeight, cardHeight.value);
+    const radius = 30 * (1 - expanded);
+    const bottomRadius = appearance === 'sheet' ? 0 : radius;
+    const morphing =
+      morphEnabled &&
+      hasMeasured &&
+      (phase === 'opening' || isProgrammaticClosing || m < 1);
+    const origin = triggerRect.value;
+    const x = origin.x - hostLeft.value;
+    const bottom = hostBottom.value - origin.y - origin.height;
+    const frame = morphing
+      ? {
+          backgroundColor: canInterpolateTriggerBg
+            ? interpolateColor(
+                m,
+                [0, FADE_START],
+                [triggerBg as string, backgroundColor as string]
+              )
+            : m < FADE_START
+              ? (triggerBg ?? backgroundColor)
+              : backgroundColor,
+          left: x + (inset - x) * m,
+          bottom: bottom + (gap + keyboardHeight.value - bottom) * m,
+          width: origin.width + (width - origin.width) * m,
+          height: origin.height + (height - origin.height) * m,
+          borderRadius: triggerRadius + (radius - triggerRadius) * m,
+          borderBottomLeftRadius:
+            triggerRadius + (bottomRadius - triggerRadius) * m,
+          borderBottomRightRadius:
+            triggerRadius + (bottomRadius - triggerRadius) * m,
+        }
+      : null;
+    return {
+      frame,
+      x,
+      bottom,
+      inset,
+      gap,
+      width,
+      height,
+      radius,
+      bottomRadius,
+    };
+  });
+
+  // Paint behind the stationary label while it is visible. The modal uses
+  // exactly the same bounds and color above it, fading out only the label.
+  // Never move the live children between native parents.
+  const localSurface = useDerivedValue<TrayTriggerSurface | null>(() => {
+    const { frame, x, bottom } = geometry.value;
+    if (!frame || progress.value > FADE_END) return null;
+    return {
+      ...frame,
+      left: frame.left - x,
+      bottom: frame.bottom - bottom,
+    };
+  });
+
+  useLayoutEffect(() => {
+    if (measuringTrigger) return undefined;
+    return triggers.claim(trigger.id, trigger.token, localSurface);
+  }, [measuringTrigger, triggers, trigger.id, trigger.token, localSurface]);
+
+  const surfaceStyle = useAnimatedStyle(() => {
+    const { frame } = geometry.value;
+    if (!frame) return { opacity: 0 };
+    return {
+      ...frame,
+      opacity: interpolate(
+        progress.value,
+        [FADE_START, FADE_END],
+        [0, 1],
+        'clamp'
+      ),
+    };
   });
 
   const slotStyle = useAnimatedStyle(() => {
-    const w = hostWidth.value;
-    if (!isMorphing) {
-      return { width: w, height: 'auto' };
-    }
-    const expanded = Math.max(0, Math.min(1, expansion.value));
-    const liveGap =
-      floatingBottomInset * (1 - keyboardProgress.value) +
-      keyboardGap * keyboardProgress.value;
-    const settledHeight = Math.max(headerHeight, cardHeight.value);
+    const { frame, height, gap } = geometry.value;
     return {
-      width: w,
-      height: settledHeight + liveGap * (1 - expanded),
+      width: hostWidth.value,
+      height: frame ? height + gap : 'auto',
     };
   });
 
   const cardStyle = useAnimatedStyle(() => {
-    const expanded = Math.max(0, Math.min(1, expansion.value));
-    const liveGap =
-      floatingBottomInset * (1 - keyboardProgress.value) +
-      keyboardGap * keyboardProgress.value;
-    const w = hostWidth.value;
-    const settledMargin = margin * (1 - expanded);
-    const settledGap = liveGap * (1 - expanded);
-    const settledWidth = Math.max(1, w - 2 * settledMargin);
-    const toRadiusTop = 30 * (1 - expanded);
-    const toRadiusBottom = appearance === 'sheet' ? 0 : toRadiusTop;
-
-    if (isMorphing) {
-      const m = morphProgress.value;
-      const clamped = Math.max(0, Math.min(1, m));
-      const toH = Math.max(headerHeight, cardHeight.value);
-      const fromX = triggerX.value - hostLeft.value;
-      const fromBottom =
-        hostBottom.value -
-        keyboardHeight.value -
-        (triggerY.value + triggerHeight.value);
-      const fromW = triggerWidth.value;
-      const fromH = triggerHeight.value;
-      const resolvedBg = canInterpolateTriggerBg
-        ? interpolateColor(
-            clamped,
-            [0, 1],
-            [triggerBg as string, backgroundColor as string]
-          )
-        : clamped < 0.5
-          ? (triggerBg ?? backgroundColor)
-          : backgroundColor;
+    const { frame, height, width, inset, gap, radius, bottomRadius } =
+      geometry.value;
+    if (frame) {
+      // Only the content clip lives in sheet coordinates. Undo the translation
+      // between the content detent and zero before applying the overlay frame.
+      const offset = (1 - sheetDragIndex.value) * (height + gap);
       return {
+        ...frame,
         position: 'absolute',
-        left: fromX + (settledMargin - fromX) * m,
-        bottom: fromBottom + (settledGap - fromBottom) * m,
-        width: Math.max(1, fromW + (settledWidth - fromW) * m),
-        height: Math.max(1, fromH + (toH - fromH) * m),
+        bottom: frame.bottom - keyboardHeight.value + offset,
         marginHorizontal: 0,
         marginBottom: 0,
-        opacity: 1,
-        borderRadius: Math.max(
-          0,
-          triggerRadius + (toRadiusTop - triggerRadius) * m
-        ),
-        borderBottomLeftRadius: Math.max(
-          0,
-          triggerRadius + (toRadiusBottom - triggerRadius) * m
-        ),
-        borderBottomRightRadius: Math.max(
-          0,
-          triggerRadius + (toRadiusBottom - triggerRadius) * m
-        ),
-        backgroundColor: resolvedBg,
+        backgroundColor: 'transparent',
       };
     }
-
     return {
       position: 'relative',
       left: 0,
       bottom: 0,
-      width: settledWidth,
+      width,
       height: intrinsic || cardHeight.value < 0 ? 'auto' : cardHeight.value,
-      marginHorizontal: settledMargin,
-      marginBottom: settledGap,
-      opacity: 1,
-      borderRadius: toRadiusTop,
-      borderBottomLeftRadius: toRadiusBottom,
-      borderBottomRightRadius: toRadiusBottom,
+      marginHorizontal: inset,
+      marginBottom: gap,
+      borderRadius: radius,
+      borderBottomLeftRadius: bottomRadius,
+      borderBottomRightRadius: bottomRadius,
       backgroundColor,
     };
   });
 
   const contentStyle = useAnimatedStyle(() => {
-    if (!isMorphing) {
-      return {
-        width: '100%',
-        height: intrinsic || cardHeight.value < 0 ? 'auto' : cardHeight.value,
-        opacity: 1,
-        transform: [{ scale: 1 }],
-      };
-    }
-    const expanded = Math.max(0, Math.min(1, expansion.value));
-    const settledMargin = margin * (1 - expanded);
-    const settledWidth = Math.max(1, hostWidth.value - 2 * settledMargin);
-    const settledHeight = Math.max(headerHeight, cardHeight.value);
-    const scale = interpolate(
-      morphProgress.value,
-      [0.25, 1],
-      [0.96, 1],
-      'clamp'
-    );
+    const { frame, width, height } = geometry.value;
+    const m = frame ? progress.value : 1;
     return {
-      width: settledWidth,
-      height: settledHeight,
+      width: frame ? width : '100%',
+      height: frame
+        ? height
+        : intrinsic || cardHeight.value < 0
+          ? 'auto'
+          : cardHeight.value,
       alignSelf: 'center',
-      opacity: interpolate(morphProgress.value, [0.25, 0.85], [0, 1], 'clamp'),
-      transform: [{ scale }],
+      opacity: interpolate(m, [0.33, 0.51], [0, 1], 'clamp'),
+      transformOrigin: 'top center',
+      transform: [
+        { scale: m * interpolate(m, [FADE_START, 0.8], [0.82, 1], 'clamp') },
+      ],
     };
   });
 
-  const triggerPortalStyle = useAnimatedStyle(() => ({
-    width: triggerWidth.value,
-    height: triggerHeight.value,
-    opacity: isMorphing
-      ? interpolate(morphProgress.value, [0, 0.25], [1, 0], 'clamp')
-      : 0,
-  }));
-
   const sheetIndex =
-    isDragClosing || (phase === 'closing' && (skipMorph || fallbackNativeClose))
-      ? 0
-      : 1;
+    isDragClosing || (phase === 'closing' && !morphEnabled) ? 0 : 1;
 
   return (
     <View
       ref={hostRef}
       collapsable={false}
-      onLayout={syncHostRect}
+      onLayout={syncBounds}
       style={StyleSheet.absoluteFill}
       pointerEvents="box-none"
     >
@@ -492,6 +497,10 @@ export function TrayTriggerSheet({
         ]}
       />
       {backdrop}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.surface, surfaceStyle]}
+      />
       <View
         pointerEvents="box-none"
         style={[
@@ -507,45 +516,40 @@ export function TrayTriggerSheet({
             handlePositionChange as unknown as BottomSheetProps['onPositionChange']
           }
           onIndexChange={(next) => {
-            if (next === 1 && (isProgrammaticClosing || fallbackNativeClose)) {
-              cancelMorph();
+            if (activeCloseOp.current) {
+              // Native settlement now owns the drag, even if a stale spring
+              // completion is already queued on JS.
+              ++morphOpId.current;
+              cancelAnimation(morphProgress);
               activeCloseOp.current = 0;
-              setFallbackNativeClose(false);
-              setMorphSettled(true);
-              morphProgress.value = 1;
               setReversalCount((count) => count + 1);
+            }
+            if (next === 1 && phase === 'closing' && morphEnabled) {
+              morphProgress.value = animateMorphValue(
+                1,
+                latestAnimation.current
+              );
             }
             sheetProps.onIndexChange?.(next);
           }}
         >
-          <Animated.View
-            pointerEvents="box-none"
-            style={[styles.physicalSlot, slotStyle]}
-          >
-            <Animated.View style={[styles.card, cardStyle]}>
-              <Animated.View
-                style={[
-                  rtl ? styles.rtlContent : styles.ltrContent,
-                  contentStyle,
-                ]}
-              >
-                {children}
-              </Animated.View>
-              {morphEnabled && (
+          <LayoutAnimationConfig skipExiting>
+            <Animated.View
+              pointerEvents="box-none"
+              style={[styles.physicalSlot, slotStyle]}
+            >
+              <Animated.View style={[styles.card, cardStyle]}>
                 <Animated.View
-                  pointerEvents="none"
-                  accessibilityElementsHidden
-                  importantForAccessibility="no-hide-descendants"
-                  style={[styles.triggerPortalLayer, triggerPortalStyle]}
+                  style={[
+                    rtl ? styles.rtlContent : styles.ltrContent,
+                    contentStyle,
+                  ]}
                 >
-                  <PortalHost
-                    name={portalHostName}
-                    style={StyleSheet.absoluteFill}
-                  />
+                  {children}
                 </Animated.View>
-              )}
+              </Animated.View>
             </Animated.View>
-          </Animated.View>
+          </LayoutAnimationConfig>
         </BottomSheet>
       </View>
     </View>
@@ -565,11 +569,7 @@ const styles = StyleSheet.create({
   card: {
     overflow: 'hidden',
   },
-  triggerPortalLayer: {
-    position: 'absolute',
-    bottom: 0,
-    alignSelf: 'center',
-  },
+  surface: { position: 'absolute', direction: 'ltr' },
   hiddenSheet: {
     opacity: 0,
   },

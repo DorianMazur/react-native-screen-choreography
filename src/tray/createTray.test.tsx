@@ -55,6 +55,10 @@ jest.mock('react-native-reanimated', () => {
   return {
     ...jest.requireActual('../../__mocks__/react-native-reanimated'),
     ReduceMotion: { System: 'system' },
+    startMapper: jest.fn(),
+    stopMapper: jest.fn(),
+    LayoutAnimationConfig: ({ children }: { children: React.ReactNode }) =>
+      children,
     withTiming: animate,
     withSpring: animate,
   };
@@ -2458,6 +2462,16 @@ test('waits for fresh custom-header layout when returning from a built-in header
   }
 });
 
+function resizeTray(renderer: RenderResult, width: number, height: number) {
+  const layer = renderer.UNSAFE_root.findAllByType(View).find(
+    (view) => view.props.onAccessibilityEscape
+  )!;
+  const host = layer
+    .findAllByType(View)
+    .find((view) => view !== layer && view.props.onLayout)!;
+  fireEvent(host, 'layout', { nativeEvent: { layout: { width, height } } });
+}
+
 test('a full-screen tray follows its container across resize and temporary loss of layout', () => {
   const renderer = renderComponent(
     <Tray.Provider>
@@ -2473,11 +2487,8 @@ test('a full-screen tray follows its container across resize and temporary loss 
   );
   act(() => navigation.present('form'));
   act(() => sheet(renderer).props.onSettle(1));
-  const host = renderer.UNSAFE_root.findAllByType(View).find(
-    (view) => view.props.onAccessibilityEscape
-  )!;
   const resize = (width: number, height: number) =>
-    fireEvent(host, 'layout', { nativeEvent: { layout: { width, height } } });
+    resizeTray(renderer, width, height);
   resize(320, 480);
   layoutPage(renderer, Form, 410);
   fireEvent.changeText(renderer.getByTestId('draft'), 'keep me');
@@ -3994,7 +4005,7 @@ function triggerHost(renderer: RenderResult, id?: string) {
     id === undefined
       ? triggers[0]!
       : triggers.find((node) => node.props.id === id)!;
-  return trigger.findByType(View);
+  return trigger.findByType(Reanimated.default.View);
 }
 
 test('Tray.Trigger morphs open after measuring, keeps one live subtree, and morphs back on dismiss', () => {
@@ -4144,30 +4155,43 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
   mockCompletions.length = 0;
   const measureSpy = jest
     .spyOn(TrayTriggerModule, 'measureTriggerNode')
-    .mockReturnValue({ x: 100, y: 740, width: 160, height: 52 });
+    .mockImplementation((node) =>
+      (node as { props?: { onLayout?: unknown } } | null)?.props?.onLayout
+        ? { x: 0, y: 0, width: 390, height: 844 }
+        : { x: 100, y: 740, width: 160, height: 52 }
+    );
   try {
     const onDismiss = jest.fn();
     let trayRef!: TrayNavigation<Routes>;
     function Launcher() {
       trayRef = Tray.useTray();
       return (
-        <Tray.Trigger id="fab" borderRadius={28} backgroundColor="#242A26">
+        <Tray.Trigger
+          id="fab"
+          style={{
+            borderRadius: 28,
+            backgroundColor: '#242A26',
+            borderWidth: 1,
+          }}
+        >
           <Pressable testID="fab-child" onPress={() => trayRef.present('form')}>
             <Text>FAB</Text>
           </Pressable>
         </Tray.Trigger>
       );
     }
-    const renderer = renderComponent(
+    const progress = Reanimated.makeMutable(0);
+    const render = () => (
       <Tray.Provider>
         <Launcher />
-        <Tray.Stack onDismiss={onDismiss}>
+        <Tray.Stack onDismiss={onDismiss} triggerProgress={progress}>
           <Tray.Screen name="form" component={Form} />
           <Tray.Screen name="preview" component={Preview} />
         </Tray.Stack>
       </Tray.Provider>
     );
 
+    const renderer = renderComponent(render());
     // Opting out of morphing uses the regular native sheet animateIn path.
     act(() => trayRef.present('form', undefined, { trigger: false }));
     expect(sheet(renderer).props.animateIn).toBe(true);
@@ -4178,7 +4202,7 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
     });
     expect(onDismiss).toHaveBeenCalledTimes(1);
 
-    // Presenting with the named trigger morphs open and lets a drag dismiss natively.
+    // A named trigger participates in the interactive morph.
     act(() => trayRef.present('form', undefined, { trigger: 'fab' }));
     expect(sheet(renderer).props.animateIn).toBe(false);
     layoutPage(renderer, Form, 200);
@@ -4189,29 +4213,85 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
       true
     );
 
-    // User drag commits to closed: sheet moves to index 0 and reveals the trigger.
+    const [publish] = jest.mocked(Reanimated.startMapper).mock.calls.at(-1)!;
+    const drag = (index: number) => {
+      act(() => {
+        sheet(renderer).props.onPositionChange({ index });
+        publish();
+        renderer.rerender(render());
+      });
+    };
+    drag(0.5);
+    expect(progress.value).toBe(0.5);
+    const halfWidth = cardStyle(renderer).width;
+    expect(halfWidth).toBe((160 + 390 - 32) / 2);
+    // Halfway from the open inset (0) to the launcher inset (52), the
+    // surface must be 26 points above the bottom, regardless of sheet travel.
+    const surfaces = () =>
+      renderer.UNSAFE_root.findAllByType(Reanimated.default.View)
+        .filter((node) => node.props.pointerEvents === 'none')
+        .map((node) => StyleSheet.flatten(node.props.style));
+    expect(surfaces()).toContainEqual(
+      expect.objectContaining({ width: halfWidth, bottom: 26, opacity: 1 })
+    );
+    // A drag keeps the launcher non-interactive until native settlement.
     act(() => sheet(renderer).props.onIndexChange(0));
     expect(sheet(renderer).props.index).toBe(0);
     expect(triggerHost(renderer, 'fab').props.accessibilityElementsHidden).toBe(
-      false
+      true
     );
-    expect(
-      StyleSheet.flatten(triggerHost(renderer, 'fab').props.style)?.opacity
-    ).not.toBe(0);
 
-    // Cancelling the drag hides the trigger again and keeps the tray open.
+    // Cancelling the drag keeps the tray open.
     act(() => sheet(renderer).props.onIndexChange(1));
     expect(sheet(renderer).props.index).toBe(1);
     expect(triggerHost(renderer, 'fab').props.accessibilityElementsHidden).toBe(
       true
     );
 
-    // Completing a drag dismissal settles cleanly.
-    act(() => {
-      sheet(renderer).props.onIndexChange(0);
-      sheet(renderer).props.onSettle(0);
+    drag(1);
+    expect(progress.value).toBe(1);
+    expect(cardStyle(renderer).height).toBe('auto');
+    // During the crossfade the fill behind the label must match the modal
+    // surface exactly, including the offset of the launcher's border.
+    drag(0.38);
+    const fab = triggerHost(renderer, 'fab');
+    const width = cardStyle(renderer).width;
+    const fills = surfaces().filter((style) => style.width === width);
+    const fill = fills.find((style) => style.opacity === 1);
+    expect(fill).toBeDefined();
+    expect(StyleSheet.flatten(fab.props.style)).toMatchObject({
+      backgroundColor: '#242A26',
+      opacity: 1,
     });
+    const overlay = fills.find(
+      (style) => style.opacity > 0 && style.opacity < 1
+    );
+    expect(overlay).toMatchObject({
+      width: fill.width,
+      height: fill.height,
+      borderRadius: fill.borderRadius,
+      backgroundColor: fill.backgroundColor,
+    });
+    expect(overlay.left).toBeCloseTo(100 + 1 + fill.left);
+    expect(overlay.bottom).toBeCloseTo(52 + 1 + fill.bottom);
+    drag(0.1);
+    expect(cardStyle(renderer).width).toBeLessThan(halfWidth);
+    expect(
+      StyleSheet.flatten(triggerHost(renderer, 'fab').props.style).opacity
+    ).toBe(1);
+    // A native close takes ownership even if a programmatic completion was
+    // already queued. Only the native settlement may release this trigger.
+    act(() => trayRef.dismiss());
+    const stale = mockCompletions.splice(0);
+    expect(stale.length).toBeGreaterThan(0);
+    act(() => sheet(renderer).props.onIndexChange(0));
+    act(() => {
+      for (const finish of stale) finish(true);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    act(() => sheet(renderer).props.onSettle(0));
     expect(onDismiss).toHaveBeenCalledTimes(2);
+    expect(progress.value).toBe(0);
     expect(triggerHost(renderer, 'fab').props.accessibilityElementsHidden).toBe(
       false
     );
@@ -4220,6 +4300,61 @@ test('Tray.Trigger supports drag dismissal, cancelled drag, named triggers, and 
     ).not.toBe(0);
   } finally {
     measureSpy.mockRestore();
+  }
+});
+
+test('overlay controls stay mounted across a reduced motion presentation and can dismiss it', () => {
+  const reduced = jest
+    .spyOn(Reanimated, 'useReducedMotion')
+    .mockReturnValue(true);
+  const measure = jest
+    .spyOn(TrayTriggerModule, 'measureTriggerNode')
+    .mockReturnValue({ x: 16, y: 740, width: 360, height: 72 });
+  try {
+    const progress = Reanimated.makeMutable(0);
+    let tray!: TrayNavigation<Routes>;
+    function Controls() {
+      tray = Tray.useTray();
+      const [taps, setTaps] = useState(0);
+      return (
+        <Pressable
+          onPress={() => {
+            setTaps((n) => n + 1);
+            tray.dismiss();
+          }}
+        >
+          <Text>{`Player close ${taps}`}</Text>
+        </Pressable>
+      );
+    }
+    const renderer = renderComponent(
+      <Tray.Provider>
+        <Tray.Trigger>
+          <Text>Open</Text>
+        </Tray.Trigger>
+        <Tray.Stack triggerProgress={progress} overlay={<Controls />}>
+          <Tray.Screen name="form" component={Form} />
+          <Tray.Screen name="preview" component={Preview} />
+        </Tray.Stack>
+      </Tray.Provider>
+    );
+    const controls = renderer.getByText('Player close 0');
+    act(() => tray.present('form'));
+    expect(renderer.getByText('Player close 0')).toBe(controls);
+    const [publish] = jest.mocked(Reanimated.startMapper).mock.calls.at(-1)!;
+    act(() => {
+      sheet(renderer).props.onPositionChange({ index: 0.4 });
+      publish();
+    });
+    expect(progress.value).toBe(1);
+    fireEvent.press(controls);
+    expect(sheet(renderer).props.index).toBe(0);
+    act(() => sheet(renderer).props.onSettle(0));
+    expect(progress.value).toBe(0);
+    expect(renderer.getByText('Player close 1')).toBeTruthy();
+  } finally {
+    reduced.mockRestore();
+    measure.mockRestore();
   }
 });
 

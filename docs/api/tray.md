@@ -31,6 +31,8 @@ The sheet renders inside its provider. Wrap a screen's content to keep the tray 
 | `backgroundColor`      | `'#ffffff'`             | Card background.                                                                   |
 | `textColor`            | `'#18181b'`             | Header title and icons.                                                            |
 | `backdropColor`        | `'rgba(0, 0, 0, 0.35)'` | Color and opacity of the dimmed backdrop behind the sheet.                         |
+| `triggerProgress`      | —                       | `SharedValue<number>` tracking a matched trigger from 0 (collapsed) to 1 (open).   |
+| `overlay`              | —                       | React node above the tray and backdrop. Stays mounted while the tray is closed.    |
 | `renderHeader`         | Built-in header         | Replace the header and its buttons; receives `TrayHeaderProps<Routes>`.            |
 | `handleVisible`        | `true`                  | Show the drag indicator above the header.                                          |
 | `dismissDisabled`      | `false`                 | Block drag, backdrop, Close, and root Back dismissal.                              |
@@ -170,7 +172,9 @@ Wrap a launcher button in `Tray.Trigger` inside its `Tray.Provider` to morph tha
 | `backgroundColor` | Inferred    | Override the starting and ending surface color for the morph.                         |
 | `children`        | Required    | The launcher stays mounted in place and keeps its state while hidden.                 |
 
-While open, the trigger hides without collapsing its layout space. Programmatic dismissal, Close, backdrop taps, and root Back morph the tray back into the trigger; dragging down continues to dismiss with the native sheet gesture. With Reduce Motion enabled, the tray opens and closes without morphing.
+The launcher’s contents fade in place while its container expands into the tray. Set `backgroundColor` and `borderRadius` on `Tray.Trigger`. Avoid clipping the expanding container with `overflow: 'hidden'` on a parent.
+
+Close, backdrop taps, root Back, and programmatic dismissal reverse the morph. Dragging down reverses it interactively. Cancelling the drag restores the open tray. With Reduce Motion enabled, the tray skips the morph and `triggerProgress` switches between 0 and 1.
 
 ## `TrayNavigationOptions`
 

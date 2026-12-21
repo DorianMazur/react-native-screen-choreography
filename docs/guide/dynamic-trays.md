@@ -174,7 +174,30 @@ function FloatingNoteButton() {
 }
 ```
 
-Pass `id` on `Tray.Trigger` and `{ trigger: 'id' }` to `tray.present` when a screen has multiple triggers, or `{ trigger: false }` to open without morphing. Dragging down still dismisses with the native sheet gesture.
+Pass `id` on `Tray.Trigger` and `{ trigger: 'id' }` to `tray.present` when a screen has multiple triggers, or `{ trigger: false }` to open without morphing.
+
+To shrink a preview as the tray opens, pass a shared value initialized to `0` to `Tray.Stack`. Read it in a Reanimated style. The value follows the card all the way to `1` and back, including a cancelled swipe.
+
+```tsx
+const progress = useSharedValue(0);
+const previewStyle = useAnimatedStyle(() => ({
+  transform: [{ scale: 1 - 0.3 * progress.value }],
+}));
+
+return (
+  <Tray.Provider>
+    <Animated.View style={previewStyle}>
+      <VideoPreview />
+    </Animated.View>
+    <FloatingNoteButton />
+    <Tray.Stack triggerProgress={progress} overlay={<PlayerControls />}>
+      <Tray.Screen name="note" component={Note} />
+    </Tray.Stack>
+  </Tray.Provider>
+);
+```
+
+Render controls once in `overlay` to keep them visible and interactive above the backdrop, even while the tray is closed. Use `pointerEvents="box-none"` on a full-screen wrapper so touches outside the controls reach the tray. If you disable dismissal, guard custom dismiss buttons too.
 
 ## Respond to opening and closing
 
