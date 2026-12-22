@@ -90,7 +90,9 @@ export interface TrayTriggerSheetProps {
   floatingBottomInset: number;
   keyboardGap: number;
   keyboardProgress: SharedValue<number>;
+  /** Keyboard height above the provider's bottom edge. */
   keyboardHeight: SharedValue<number>;
+  trackArrival: (index: number) => void;
   backgroundColor: ColorValue;
   backdropColor: string;
   backdrop: ReactNode;
@@ -121,6 +123,7 @@ export function TrayTriggerSheet({
   keyboardGap,
   keyboardProgress,
   keyboardHeight,
+  trackArrival,
   backgroundColor,
   backdropColor,
   backdrop,
@@ -308,6 +311,7 @@ export function TrayTriggerSheet({
     (event) => {
       'worklet';
       sheetDragIndex.value = Math.max(0, Math.min(1, event.index));
+      trackArrival(event.index);
     },
     ['onPositionChange']
   );

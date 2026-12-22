@@ -3,19 +3,12 @@ import { Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
 import NativeScreenChoreographyView from './ScreenChoreographyViewNativeComponent';
 import { OVERLAY_LAYER_Z_INDEX } from '../core/layers';
 
-export function NativeOverlay({
-  children,
-  modal = false,
-}: {
-  children: ReactNode;
-  modal?: boolean;
-}) {
+export function NativeOverlay({ children }: { children: ReactNode }) {
   const { width, height } = useWindowDimensions();
   return (
     <NativeScreenChoreographyView
       active
       foreground
-      modal={modal}
       collapsable={false}
       pointerEvents="box-none"
       style={[

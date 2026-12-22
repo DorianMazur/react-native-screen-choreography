@@ -12,8 +12,8 @@ import React, {
 } from 'react';
 import {
   AccessibilityInfo,
-  BackHandler,
   Keyboard,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -32,11 +32,11 @@ import Animated, {
   useAnimatedStyle,
   useDerivedValue,
   useReducedMotion,
+  useEvent,
   useSharedValue,
 } from 'react-native-reanimated';
 import type { SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { NativeOverlay } from '../native/NativeOverlay';
 import { ChoreographyActionsContext } from '../core/ChoreographyContext';
 import { ScreenIdContext } from '../core/screenIdContext';
 import { ChoreographyProgressProvider } from '../core/ChoreographyProgressContext';
@@ -47,9 +47,12 @@ import {
 } from './TrayChoreography';
 import { readTrayDeclaration } from './declarations';
 import { useTrayKeyboard } from './useTrayKeyboard';
+import { useTrayBottomOffset } from './useTrayBottomOffset';
+import { useTraySheetArrival } from './useTraySheetArrival';
 import { TrayTriggerSheet } from './TrayTriggerSheet';
 import { useTrayNativeSheet } from './useTrayNativeSheet';
 import { useTrayFocusEffect } from './useTrayFocusEffect';
+import { TrayLayer } from './TrayLayer';
 import { TrayHeaderLayer } from './TrayHeaderLayer';
 import { animateTrayValue } from './animation';
 import type { ResolvedTrayAnimation } from './animation';
@@ -385,19 +388,17 @@ export function createTray<P extends TrayParamList>() {
       }
     });
 
-    useEffect(() => {
-      if (!isPresented) return;
-      const listener = BackHandler.addEventListener('hardwareBackPress', () => {
-        if (Keyboard.isVisible()) Keyboard.dismiss();
-        else if (
-          !lifecycleCallbacks.current.dismissDisabled ||
-          store.getStackSnapshot().entries.length > 1
-        )
-          tray.back();
-        return true;
-      });
-      return () => listener.remove();
-    }, [tray, isPresented, store]);
+    const handleAccessibilityEscape = useCallback(() => {
+      if (
+        !lifecycleCallbacks.current.dismissDisabled ||
+        store.getStackSnapshot().entries.length > 1
+      )
+        tray.back();
+    }, [tray, store]);
+    const handleBack = useCallback(() => {
+      if (Keyboard.isVisible()) Keyboard.dismiss();
+      else handleAccessibilityEscape();
+    }, [handleAccessibilityEscape]);
 
     return (
       <PortalProvider>
@@ -405,38 +406,26 @@ export function createTray<P extends TrayParamList>() {
           <StateContext.Provider value={store}>
             <TriggerContext.Provider value={triggers}>
               <ScreenContext.Provider value={undefined}>
-                <View
-                  style={styles.app}
-                  collapsable={false}
-                  accessibilityElementsHidden={isPresented}
-                  importantForAccessibility={
-                    isPresented ? 'no-hide-descendants' : 'auto'
-                  }
-                >
-                  {declaration.content}
-                </View>
-                {(isPresented || declaration.options.overlay != null) && (
-                  <NativeOverlay modal={isPresented}>
-                    <View
-                      style={styles.fill}
-                      pointerEvents="box-none"
-                      accessibilityViewIsModal={isPresented}
-                      onAccessibilityEscape={
-                        isPresented
-                          ? () => {
-                              if (
-                                state.entries.length > 1 ||
-                                !declaration.options.dismissDisabled
-                              )
-                                tray.back();
-                            }
-                          : undefined
-                      }
+                <View style={styles.app} collapsable={false}>
+                  <View
+                    style={styles.app}
+                    collapsable={false}
+                    accessibilityElementsHidden={isPresented}
+                    importantForAccessibility={
+                      isPresented ? 'no-hide-descendants' : 'auto'
+                    }
+                  >
+                    {declaration.content}
+                  </View>
+                  {(isPresented || declaration.options.overlay != null) && (
+                    <TrayLayer
+                      presented={isPresented}
+                      onBack={handleBack}
+                      onAccessibilityEscape={handleAccessibilityEscape}
                     >
                       {isPresented && (
                         <TrayChoreography key={state.session}>
                           <TrayHost
-                            key={state.session}
                             {...declaration.options}
                             screens={declaration.screens}
                             state={state}
@@ -452,9 +441,9 @@ export function createTray<P extends TrayParamList>() {
                         </TrayChoreography>
                       )}
                       {declaration.options.overlay}
-                    </View>
-                  </NativeOverlay>
-                )}
+                    </TrayLayer>
+                  )}
+                </View>
               </ScreenContext.Provider>
             </TriggerContext.Provider>
           </StateContext.Provider>
@@ -514,14 +503,38 @@ function TrayHost<P extends TrayParamList>({
   navigationContext: React.Context<TrayNavigation<P> | null>;
   bindNavigation: (key: string) => TrayNavigation<P>;
 }) {
-  const { height, width } = useWindowDimensions();
+  const windowSize = useWindowDimensions();
+  const [viewport, setViewport] = useState<{ width: number; height: number }>();
+  const { height, width } = viewport ?? windowSize;
   const DiagnosticObserver = useContext(TrayDiagnosticsContext)?.Observer;
   const keyboard = useTrayKeyboard();
+  const bottomOffset = useTrayBottomOffset(keyboard.isVisible);
   const nativeSheet = useTrayNativeSheet();
+  const handleArrival = useCallback(
+    (session: number, index: 0 | 1) => {
+      dispatch({ type: 'settled', session, index });
+      // Replace the cancelled opening once the screen returns.
+      if (index === 1) nativeSheet.reopen();
+    },
+    [dispatch, nativeSheet]
+  );
+  const trackArrival = useTraySheetArrival(state, handleArrival);
+  const handlePositionChange = useEvent<{ position: number; index: number }>(
+    (event) => {
+      'worklet';
+      trackArrival(event.index);
+    },
+    ['onPositionChange']
+  );
   const isBlockedSnap = (index: number) =>
     index === 0 && dismissDisabled && state.phase !== 'closing';
   const keyboardHeight = keyboard.height;
   const keyboardProgress = keyboard.progress;
+  // Only the part of the keyboard above the provider's bottom edge covers it.
+  const windowBottomOffset = bottomOffset.offset;
+  const keyboardOverlap = useDerivedValue(() =>
+    Math.max(0, keyboardHeight.value - windowBottomOffset)
+  );
   const keyboardState = useMemo(
     () => ({
       height: keyboardHeight,
@@ -599,7 +612,10 @@ function TrayHost<P extends TrayParamList>({
     : state.entries.length;
   const previousCanGoBack = previousDepth > 1;
   const fullScreen = screens[active.name]?.presentation === 'fullScreen';
-  const availableHeight = Math.max(0, height - keyboard.layoutHeight);
+  const availableHeight = Math.max(
+    0,
+    height - Math.max(0, keyboard.layoutHeight - windowBottomOffset)
+  );
   const safeBottomInset = keyboard.layoutHeight > 0 ? 0 : bottomInset;
   const margin = appearance === 'floating' ? horizontalInset : 0;
   const floatingBottomInset = appearance === 'floating' ? bottomInset : 0;
@@ -754,10 +770,10 @@ function TrayHost<P extends TrayParamList>({
     animation,
   ]);
   const sheetPosition = useAnimatedStyle(() => ({
-    bottom: keyboardHeight.value,
+    bottom: keyboardOverlap.value,
   }));
   const keyboardBackground = useAnimatedStyle(() => ({
-    height: keyboardHeight.value,
+    height: keyboardOverlap.value,
     opacity: Math.max(0, Math.min(1, visualExpansion.value)),
   }));
   const cardHeight = useDerivedValue(() => {
@@ -766,9 +782,9 @@ function TrayHost<P extends TrayParamList>({
     const liveGap =
       floatingBottomInset * (1 - keyboardProgress.value) +
       keyboardGap * keyboardProgress.value;
-    const liveAvailableHeight = Math.max(0, height - keyboardHeight.value);
+    const liveAvailableHeight = Math.max(0, height - keyboardOverlap.value);
     const keyboardCorrection =
-      -keyboardHeight.value * expanded -
+      -keyboardOverlap.value * expanded -
       (appearance === 'sheet' ? bottomInset * keyboardProgress.value : 0) *
         (1 - expanded);
     return Math.min(
@@ -796,7 +812,7 @@ function TrayHost<P extends TrayParamList>({
   const viewportSpace = useDerivedValue(
     () =>
       height -
-      keyboardHeight.value -
+      keyboardOverlap.value -
       topInset -
       bottomInset * (1 - keyboardProgress.value)
   );
@@ -1118,69 +1134,95 @@ function TrayHost<P extends TrayParamList>({
 
   return (
     <KeyboardContext.Provider value={keyboardState}>
-      {trigger ? (
-        <TrayTriggerSheet
-          trigger={trigger}
-          triggerProgress={triggerProgress}
-          triggers={triggers}
-          windowWidth={width}
-          windowHeight={height}
-          phase={state.phase}
-          closeSource={state.closeSource}
-          session={state.session}
-          dispatch={dispatch}
-          animation={animation}
-          reducedMotion={reducedMotion}
-          hasMeasured={hasMeasured}
-          intrinsic={intrinsic}
-          appearance={appearance}
-          headerHeight={headerHeight}
-          cardHeight={cardHeight}
-          expansion={visualExpansion}
-          margin={margin}
-          floatingBottomInset={floatingBottomInset}
-          keyboardGap={keyboardGap}
-          keyboardProgress={keyboardProgress}
-          keyboardHeight={keyboardHeight}
-          backgroundColor={backgroundColor}
-          backdropColor={backdropColor}
-          backdrop={backdrop}
-          sheetProps={sheetProps}
-        >
-          {cardInner}
-        </TrayTriggerSheet>
-      ) : (
-        <>
-          {backdrop}
-          <BottomSheetProvider>
-            <ModalBottomSheet
-              {...sheetProps}
-              index={state.phase === 'closing' ? 0 : 1}
-              animateIn={!reducedMotion}
-              scrimColor={backdropColor}
-              scrimOpacities={[0, 1]}
-            >
-              <Animated.View
-                style={[styles.card, { backgroundColor }, cardGeometry]}
+      <View
+        ref={bottomOffset.viewRef}
+        collapsable={false}
+        style={styles.fill}
+        pointerEvents="box-none"
+        onLayout={({ nativeEvent: { layout } }) => {
+          // A detached screen may briefly have no layout. Keep the last
+          // usable bounds so a retained page doesn't collapse or reset.
+          if (
+            layout.width > 0 &&
+            layout.height > 0 &&
+            (layout.width !== viewport?.width ||
+              layout.height !== viewport?.height)
+          ) {
+            setViewport({ width: layout.width, height: layout.height });
+          }
+          bottomOffset.measure();
+        }}
+      >
+        {trigger ? (
+          <TrayTriggerSheet
+            trigger={trigger}
+            triggerProgress={triggerProgress}
+            triggers={triggers}
+            windowWidth={width}
+            windowHeight={height}
+            phase={state.phase}
+            closeSource={state.closeSource}
+            session={state.session}
+            dispatch={dispatch}
+            animation={animation}
+            reducedMotion={reducedMotion}
+            hasMeasured={hasMeasured}
+            intrinsic={intrinsic}
+            appearance={appearance}
+            headerHeight={headerHeight}
+            cardHeight={cardHeight}
+            expansion={visualExpansion}
+            margin={margin}
+            floatingBottomInset={floatingBottomInset}
+            keyboardGap={keyboardGap}
+            keyboardProgress={keyboardProgress}
+            keyboardHeight={keyboardOverlap}
+            trackArrival={trackArrival}
+            backgroundColor={backgroundColor}
+            backdropColor={backdropColor}
+            backdrop={backdrop}
+            sheetProps={sheetProps}
+          >
+            {cardInner}
+          </TrayTriggerSheet>
+        ) : (
+          <>
+            {backdrop}
+            <BottomSheetProvider>
+              <ModalBottomSheet
+                {...sheetProps}
+                index={state.phase === 'closing' ? 0 : 1}
+                animateIn={!reducedMotion}
+                scrimColor={backdropColor}
+                scrimOpacities={[0, 1]}
+                onPositionChange={
+                  Platform.OS === 'ios'
+                    ? (handlePositionChange as unknown as BottomSheetProps['onPositionChange'])
+                    : undefined
+                }
               >
-                {cardInner}
-              </Animated.View>
-            </ModalBottomSheet>
-          </BottomSheetProvider>
-        </>
-      )}
-      {/* Keep the full-screen surface behind translucent keyboards without
+                <Animated.View
+                  style={[styles.card, { backgroundColor }, cardGeometry]}
+                >
+                  {cardInner}
+                </Animated.View>
+              </ModalBottomSheet>
+            </BottomSheetProvider>
+          </>
+        )}
+        {/* Keep the full-screen surface behind translucent keyboards without
           adding the covered area to the sheet's content detent. */}
-      <Animated.View
-        pointerEvents="none"
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        style={[
-          styles.keyboardBackground,
-          { backgroundColor },
-          keyboardBackground,
-        ]}
-      />
+        <Animated.View
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={[
+            styles.keyboardBackground,
+            { backgroundColor },
+            keyboardBackground,
+          ]}
+        />
+      </View>
     </KeyboardContext.Provider>
   );
 }

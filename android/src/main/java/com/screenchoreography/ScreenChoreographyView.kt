@@ -16,6 +16,8 @@ import com.facebook.react.uimanager.PointerEvents
 import com.facebook.react.views.view.ReactViewGroup
 
 class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
+  var onBackEligibilityChange: ((Boolean) -> Unit)? = null
+  private var backEligible = false
   var onPresentationReady: ((Double, String, String) -> Unit)? = null
   var preparedAtMs = -1.0
     private set
@@ -30,7 +32,9 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
 
   private var active = false
   private var foregroundLayer = false
-  private var modalLayer = false
+  private var inlinePresentation = false
+  // The tray's shared-transition host is also inline, but only the sheet owns input.
+  private val isTrayLayer get() = foregroundLayer && inlinePresentation
   private var reactActive = false
   private var prepared = false
   private var attachmentAcknowledged = false
@@ -51,6 +55,7 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
   private var dismissing = false
   private val mainHandler = Handler(Looper.getMainLooper())
   private val contentReadiness = ViewTreeObserver.OnPreDrawListener {
+    if (isTrayLayer) updateBackEligibility(canHandleBack())
     acknowledgeSettlementIfReady()
     if (settlementAcknowledged) return@OnPreDrawListener true
     // Hosts mount empty and hidden; report them in the first traversal that lays
@@ -90,21 +95,23 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
     if (value) cancelPresentationReady()
   }
 
-  fun setModalLayer(value: Boolean) {
-    if (modalLayer == value) return
-    modalLayer = value
-    // Gesture Handler skips groups without a background. Keep the modal a
-    // touch target even when its backdrop Pressable is disabled.
-    background = if (value) ColorDrawable(Color.TRANSPARENT) else null
+  fun setInlinePresentation(value: Boolean) {
+    if (inlinePresentation == value) return
+    inlinePresentation = value
     updatePointerEvents()
   }
 
   private fun updatePointerEvents() {
-    pointerEvents = when {
-      !foregroundLayer -> PointerEvents.NONE
-      modalLayer -> PointerEvents.AUTO
-      else -> PointerEvents.BOX_NONE
+    val next = when {
+      isTrayLayer -> PointerEvents.AUTO
+      foregroundLayer -> PointerEvents.BOX_NONE
+      else -> PointerEvents.NONE
     }
+    if (pointerEvents == next) return
+    // Gesture Handler skips groups without a background. Keep the sheet a
+    // touch target even when its backdrop Pressable is disabled.
+    background = if (isTrayLayer) ColorDrawable(Color.TRANSPARENT) else null
+    pointerEvents = next
   }
 
   private fun updateActive(value: Boolean) {
@@ -340,6 +347,42 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
     return false
   }
 
+  // Native stacks detach covered screens or block descendant focus when the
+  // next screen is translucent. An undimmed sheet does neither, so also look for
+  // a screen above. None of these cases unmounts the React Back handler.
+  private fun canHandleBack(): Boolean {
+    var ancestor: View? = this
+    while (ancestor != null) {
+      if (ancestor.visibility != View.VISIBLE ||
+        (ancestor is ViewGroup && ancestor.descendantFocusability == ViewGroup.FOCUS_BLOCK_DESCENDANTS) ||
+        isBelowAnotherScreen(ancestor)
+      ) return false
+      ancestor = ancestor.parent as? View
+    }
+    return isAttachedToWindow
+  }
+
+  // Native screens are fragments, ordered from back to front in their container.
+  // Ordinary siblings, such as a tab bar, are not and must not count as covering.
+  private fun isBelowAnotherScreen(view: View): Boolean {
+    if (!isFragmentRoot(view)) return false
+    val container = view.parent as? ViewGroup ?: return false
+    for (index in container.indexOfChild(view) + 1 until container.childCount) {
+      val sibling = container.getChildAt(index)
+      if (sibling.visibility == View.VISIBLE && isFragmentRoot(sibling)) return true
+    }
+    return false
+  }
+
+  private fun isFragmentRoot(view: View) =
+    view.getTag(androidx.fragment.R.id.fragment_container_view_tag) != null
+
+  private fun updateBackEligibility(eligible: Boolean) {
+    if (backEligible == eligible) return
+    backEligible = eligible
+    onBackEligibilityChange?.invoke(eligible)
+  }
+
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     viewTreeObserver.addOnPreDrawListener(contentReadiness)
@@ -350,6 +393,7 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
   }
 
   override fun onDetachedFromWindow() {
+    updateBackEligibility(false)
     if (viewTreeObserver.isAlive) viewTreeObserver.removeOnPreDrawListener(contentReadiness)
     super.onDetachedFromWindow()
     cancelPresentationReady()

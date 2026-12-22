@@ -19,7 +19,8 @@ export type PresentationReadyEvent = Readonly<{
 interface NativeProps extends ViewProps {
   active?: boolean;
   foreground?: boolean;
-  modal?: boolean;
+  inlinePresentation?: boolean;
+  onBackEligibilityChange?: DirectEventHandler<Readonly<{ eligible: boolean }>>;
   inputTarget?: string;
   sessionId?: string;
   presentationRequested?: boolean;

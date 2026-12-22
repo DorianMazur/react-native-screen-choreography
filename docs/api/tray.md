@@ -11,7 +11,7 @@ Import from `react-native-screen-choreography/tray`. See [Build a dynamic tray](
 
 `createTray<Routes>()` returns `{ Provider, Stack, Screen, Trigger, useTray, useTrayState, useFocusEffect, useKeyboard }`. Call it outside render. Each provider owns an independent stack. `useTray`, `useTrayState`, and `Trigger` find the nearest provider from the same factory; `useFocusEffect` and `useKeyboard` also require one of that provider's screens or custom header components.
 
-Mount the provider in your root layout or around a feature, outside `ChoreographyScreen`. It requires an app-level `KeyboardProvider` from `react-native-keyboard-controller` and manages its own native sheet provider. Present one tray at a time.
+The sheet renders inside its provider. Wrap a screen's content to keep the tray on that screen, or wrap the navigator to share it across routes. The provider requires an app-level `KeyboardProvider` from `react-native-keyboard-controller` and manages its own native sheet provider.
 
 ## `TrayProviderProps`
 
@@ -129,7 +129,7 @@ Declare every destination you intend to open; navigating to an undeclared name t
 | `handleVisible` | Stack setting  | Show or hide the drag indicator for this screen.                                                     |
 | `headerHeight`  | `56`           | Initial custom header height, excluding the handle, until layout measures it. Use `0` for no header. |
 
-Full-screen views fill the available window with no outside spacing or rounded corners. `topInset` and `bottomInset` become inside padding, and content fills the remaining height. The content viewport resizes with each keyboard frame, so a flex layout can center fields and keep a footer above the keyboard. The bottom safe-area inset is replaced by the keyboard edge while typing. See [Center a form and keep its action above the keyboard](../guide/dynamic-trays.md#center-a-form-and-keep-its-action-above-the-keyboard).
+Full-screen views fill the provider with no outside spacing or rounded corners. `topInset` and `bottomInset` become inside padding, and content fills the remaining height. The content viewport resizes with each keyboard frame, so a flex layout can center fields and keep a footer above the keyboard. The bottom safe-area inset is replaced by the keyboard edge while typing. See [Center a form and keep its action above the keyboard](../guide/dynamic-trays.md#center-a-form-and-keep-its-action-above-the-keyboard).
 
 ## `TrayNavigation`
 
@@ -202,7 +202,7 @@ const route = Tray.useTrayState((state) => state.route);
 
 The selector receives `TrayState<Routes>`. A stack update rerenders the consumer only if the selected value changes according to `Object.is`. Prefer selecting a field or primitive; returning a new object or array counts as a change. To observe changes to any of these public fields, select `(state) => state`.
 
-`isPresented` describes visibility across the whole session, not animation completion. Use the `Tray.Stack` lifecycle callbacks to observe opening and closing, or `useFocusEffect` for individual screen focus.
+`isPresented` stays true when another route covers an open tray. Use the `Tray.Stack` lifecycle callbacks to observe opening and closing, or `useFocusEffect` for individual screen focus.
 
 ## `Tray.useFocusEffect`
 

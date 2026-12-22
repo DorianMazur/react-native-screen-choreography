@@ -17,7 +17,7 @@ using namespace facebook::react;
 
 namespace {
 
-// Children use window coordinates independently of the anchor's ancestors.
+// Transition coordinates start at the host origin (window or tray viewport).
 class ScreenChoreographyWindowComponentDescriptor final : public ScreenChoreographyViewComponentDescriptor {
  public:
   using ScreenChoreographyViewComponentDescriptor::ScreenChoreographyViewComponentDescriptor;
@@ -48,68 +48,9 @@ UIView *SCFindInputTarget(UIView *view, NSString *nativeId)
 
 } // namespace
 
-// UIKit presents menus from the controller owning a view's nearest ancestor, and
-// React Native presents Modal from the first controller on the responder chain.
-// A modal layer sits directly in the window, outside every controller's view, so
-// it gets a controller of its own. The controller never joins the hierarchy: it
-// hands each presentation to the topmost controller above the anchor, so status
-// bar, orientation and window order stay with the app.
-@interface ScreenChoreographyWindowController : UIViewController
-@property (nonatomic, weak) UIView *anchor;
-- (UIViewController *)topmostPresenter;
-@end
-
-@implementation ScreenChoreographyWindowController {
-  __weak UIViewController *_forwarded;
-}
-
-- (UIViewController *)topmostPresenter
-{
-  UIResponder *responder = self.anchor.nextResponder;
-  while (responder != nil && ![responder isKindOfClass:UIViewController.class]) responder = responder.nextResponder;
-  UIViewController *presenter = (UIViewController *)responder ?: self.viewIfLoaded.window.rootViewController;
-  // A layer may open above a native modal, which the anchor's controller presents.
-  while (presenter.presentedViewController != nil && !presenter.presentedViewController.isBeingDismissed) {
-    presenter = presenter.presentedViewController;
-  }
-  return presenter == self ? nil : presenter;
-}
-
-- (UIResponder *)nextResponder
-{
-  return self.anchor ?: [super nextResponder];
-}
-
-- (void)presentViewController:(UIViewController *)viewController
-                     animated:(BOOL)animated
-                   completion:(void (^)(void))completion
-{
-  UIViewController *presenter = [self topmostPresenter];
-  if (presenter == nil) {
-    [super presentViewController:viewController animated:animated completion:completion];
-    return;
-  }
-  _forwarded = viewController;
-  [presenter presentViewController:viewController animated:animated completion:completion];
-}
-
-- (void)dismissViewControllerAnimated:(BOOL)animated completion:(void (^)(void))completion
-{
-  UIViewController *presenting = _forwarded.presentingViewController;
-  if (presenting == nil) {
-    [super dismissViewControllerAnimated:animated completion:completion];
-    return;
-  }
-  _forwarded = nil;
-  [presenting dismissViewControllerAnimated:animated completion:completion];
-}
-
-@end
-
 @interface ScreenChoreographyWindowContainer : UIView
 @property (nonatomic, assign) BOOL foreground;
 @property (nonatomic, weak) UIView *anchor;
-@property (nonatomic, weak) ScreenChoreographyWindowController *controller;
 @property (nonatomic, copy) NSString *inputTarget;
 @end
 
@@ -130,9 +71,7 @@ UIView *SCFindInputTarget(UIView *view, NSString *nativeId)
 
 - (UIResponder *)nextResponder
 {
-  // Portaled Modal children still present through their original controller;
-  // a modal layer's controller forwards to it and continues to the anchor.
-  return self.controller ?: self.anchor ?: [super nextResponder];
+  return self.anchor ?: [super nextResponder];
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
@@ -160,11 +99,10 @@ UIView *SCFindInputTarget(UIView *view, NSString *nativeId)
 
 @implementation ScreenChoreographyView {
   ScreenChoreographyWindowContainer *_windowContainer;
-  ScreenChoreographyWindowController *_windowController;
   __weak UIWindow *_lastWindow;
   RCTSurfaceTouchHandler *_foregroundTouchHandler;
   BOOL _foreground;
-  BOOL _modal;
+  BOOL _inlinePresentation;
   double _preparedAtMs;
   double _attachedAtMs;
   double _contentReadyAtMs;
@@ -251,7 +189,7 @@ UIView *SCFindInputTarget(UIView *view, NSString *nativeId)
   [super updateLayoutMetrics:layoutMetrics oldLayoutMetrics:oldLayoutMetrics];
   UIWindow *window = _windowContainer.window;
   if (window != nil) {
-    _windowContainer.frame = window.bounds;
+    _windowContainer.frame = _inlinePresentation ? self.bounds : window.bounds;
   }
   if (_active) {
     [self presentWindowContainer];
@@ -273,9 +211,16 @@ UIView *SCFindInputTarget(UIView *view, NSString *nativeId)
   if (!_active || self.superview == nil) {
     return;
   }
-  // A full-screen modal can detach the anchor before its tray first mounts.
-  // Resolve only through this anchor's presenter, never another scene's window.
-  UIWindow *window = self.window ?: _lastWindow ?: _windowController.topmostPresenter.viewIfLoaded.window;
+  // Tray pairs use the provider's coordinate space. Keep the same native
+  // readiness gate, but let the owning screen move and detach the whole layer.
+  if (_inlinePresentation) {
+    if (_windowContainer.superview != self) [self addSubview:_windowContainer];
+    _windowContainer.frame = self.bounds;
+    [self acknowledgeAttachmentIfReady];
+    [self schedulePresentationReady];
+    return;
+  }
+  UIWindow *window = self.window ?: _lastWindow;
   if (window == nil) {
     return;
   }
@@ -330,26 +275,6 @@ UIView *SCFindInputTarget(UIView *view, NSString *nativeId)
   }
 }
 
-- (void)applyModal:(BOOL)modal
-{
-  if (_modal == modal) return;
-  [self detachWindowContainer];
-  _modal = modal;
-  _windowContainer.accessibilityViewIsModal = modal;
-  if (modal) {
-    if (_windowController == nil) {
-      _windowController = [ScreenChoreographyWindowController new];
-      _windowController.anchor = self;
-    }
-    // One controller per view: UIKit rejects a view owned by two controllers.
-    _windowController.view = _windowContainer;
-    _windowContainer.controller = _windowController;
-  } else {
-    _windowContainer.controller = nil;
-    _windowController.view = nil;
-  }
-}
-
 - (void)detachWindowContainer
 {
   // Keep counters monotonic across recycling to invalidate stale callbacks.
@@ -373,7 +298,7 @@ UIView *SCFindInputTarget(UIView *view, NSString *nativeId)
   [self detachWindowContainer];
   _active = NO;
   _foreground = NO;
-  [self applyModal:NO];
+  _inlinePresentation = NO;
   _windowContainer.foreground = NO;
   _windowContainer.inputTarget = nil;
   _prepared = NO;
@@ -395,7 +320,7 @@ UIView *SCFindInputTarget(UIView *view, NSString *nativeId)
   _windowContainer.inputTarget = newViewProps.active && !newViewProps.sessionId.empty()
       ? [NSString stringWithUTF8String:newViewProps.inputTarget.c_str()] : nil;
   _foreground = newViewProps.foreground;
-  [self applyModal:newViewProps.modal && newViewProps.foreground];
+  _inlinePresentation = newViewProps.inlinePresentation;
   _windowContainer.foreground = _foreground;
   if (!_foreground && _foregroundTouchHandler != nil) {
     [_foregroundTouchHandler detachFromView:_windowContainer];

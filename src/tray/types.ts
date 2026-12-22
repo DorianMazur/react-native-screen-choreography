@@ -109,7 +109,7 @@ export interface TrayScreenOptions<
 > {
   /** Defaults to the declared screen name. */
   title?: string;
-  /** Fill the available window, keeping the supplied insets inside the sheet. */
+  /** Fill the provider, keeping the supplied insets inside the sheet. */
   presentation?: 'tray' | 'fullScreen';
   /** Keep this content edge aligned while the card resizes. Inherits the stack anchor. */
   anchor?: 'top' | 'bottom';
@@ -142,7 +142,7 @@ export interface TrayScreenDeclarationProps<
 }
 
 export interface TrayProviderProps {
-  /** App content and exactly one direct Tray.Stack (fragments are supported). */
+  /** Content the tray covers and exactly one direct Tray.Stack (fragments are supported). */
   children: ReactNode;
 }
 

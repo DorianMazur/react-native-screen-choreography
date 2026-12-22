@@ -11,8 +11,9 @@ The optional `/tray` entry uses Software Mansion's native bottom sheet. It works
 
 ## Try the example flows
 
-Both example apps include two trays under **Dynamic trays** on the home screen:
+Try these flows on the home screen in either example app:
 
+- **Quick actions** → **Share collection** → **Preview collection** opens the gallery. Go Back to return to the open sharing tray.
 - **Wallet dynamic tray:** enter a demo payment, choose a recipient in a full-screen view, then review it. Back restores the form so you can keep editing.
 - **Gallery dynamic tray:** open **Explore Plus** to move a shared photo composition into benefits and plan selection. Visit **Good to know** and return to keep your selected plan. **Preview Plus** shows that plan without making a purchase.
 
@@ -70,7 +71,7 @@ function Preview({ route }: TrayScreenProps<Routes, 'preview'>) {
 
 ## Add the provider
 
-Place the provider in your root layout or around the feature that uses it, outside `ChoreographyScreen` wrappers. Declare the screens in `Tray.Stack`:
+Place `Tray.Provider` around the content the sheet should cover. Declare its screens in `Tray.Stack`:
 
 ```tsx
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -116,7 +117,9 @@ export default function App() {
 }
 ```
 
-In an existing app, place your navigation or Expo Router layout where `OpenNoteButton` appears above.
+For a tray that belongs to one route, wrap that route's content in `NoteTrayProvider`. If you use `ChoreographyScreen`, put the provider inside it so the tray follows the screen during transitions. Push another route without calling `tray.dismiss()`. As long as the original route stays mounted, Back returns to the same tray page with its form values and scroll position intact.
+
+For a tray shared across routes, wrap the navigator or Expo Router stack instead. A separately presented native modal can cover this tray. To show a tray inside the modal, mount a provider there.
 
 ## Open, navigate, and close
 
@@ -244,7 +247,7 @@ function Balance({ accountId }: { accountId: string }) {
 
 Render `Balance` inside a tray screen. Back starts the subscription again without resetting the screen's state. Changing `accountId` while focused cleans up the old subscription and starts the new one. Keep the callback memoized with `useCallback` to avoid restarting it on unrelated renders.
 
-By default, focus changes with the active route, before its transition finishes. The current screen stays focused during dismissal until the sheet finishes closing; removing the provider cleans up immediately. Pass `{ afterTransition: true }` for work such as [focusing an input](#focus-an-input-after-the-transition) that should wait until navigation finishes. This hook follows the tray's stack, independently of React Navigation focus and app foreground state. For whole-tray visibility, continue using `Tray.useTrayState((state) => state.isPresented)`.
+By default, focus changes with the active route, before its transition finishes. The current screen stays focused during dismissal until the sheet finishes closing; removing the provider cleans up immediately. Pass `{ afterTransition: true }` for work such as [focusing an input](#focus-an-input-after-the-transition) that should wait until navigation finishes. This hook follows the tray's stack, independently of React Navigation focus and app foreground state. To check whether the tray is open, including when another route covers it, use `Tray.useTrayState((state) => state.isPresented)`.
 
 ## Expand to full screen
 
@@ -258,7 +261,7 @@ Give a screen more room with `presentation: 'fullScreen'`:
 />
 ```
 
-The sheet expands to fill the available window, keeping the supplied safe-area insets inside it. Returning to a normal screen shrinks it back to that screen's content.
+The sheet expands to fill its provider, keeping the supplied safe-area insets inside it. Returning to a normal screen shrinks it back to that screen's content.
 
 Full-screen sizing is chosen per screen. Dragging down still dismisses the tray.
 
@@ -361,7 +364,7 @@ Previous screens stay mounted for Back, so their effects and subscriptions remai
 
 ### Center a form and keep its action above the keyboard
 
-For a form that fills the window, declare `presentation: 'fullScreen'`. Its content viewport resizes with every keyboard frame, including interactive dismissal. A flex layout can keep the fields centered and the action at the bottom:
+For a form that fills the provider, declare `presentation: 'fullScreen'`. Its content viewport resizes with every keyboard frame, including interactive dismissal. A flex layout can keep the fields centered and the action at the bottom:
 
 ```tsx
 import { useState } from 'react';
@@ -486,7 +489,7 @@ To override the stack for one screen, set `anchor` to `'top'` or `'bottom'` in i
 
 Call `createTray` for each flow, such as a wallet or search filters. Each provider has its own stack and hook scope. You can keep several providers in the root layout or place them around individual features.
 
-Present one tray at a time. To open another after closing, use the first tray's `onDismiss` callback.
+Keep one tray visible at a time. To open another after closing, use the first tray's `onDismiss` callback.
 
 ## Share an element between tray screens
 
