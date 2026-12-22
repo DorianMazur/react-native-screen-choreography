@@ -348,17 +348,34 @@ class ScreenChoreographyView(context: Context) : ReactViewGroup(context) {
   }
 
   // Native stacks detach covered screens or block descendant focus when the
-  // next screen is translucent. Neither case unmounts the React Back handler.
+  // next screen is translucent. An undimmed sheet does neither, so also look for
+  // a screen above. None of these cases unmounts the React Back handler.
   private fun canHandleBack(): Boolean {
     var ancestor: View? = this
     while (ancestor != null) {
       if (ancestor.visibility != View.VISIBLE ||
-        (ancestor is ViewGroup && ancestor.descendantFocusability == ViewGroup.FOCUS_BLOCK_DESCENDANTS)
+        (ancestor is ViewGroup && ancestor.descendantFocusability == ViewGroup.FOCUS_BLOCK_DESCENDANTS) ||
+        isBelowAnotherScreen(ancestor)
       ) return false
       ancestor = ancestor.parent as? View
     }
     return isAttachedToWindow
   }
+
+  // Native screens are fragments, ordered from back to front in their container.
+  // Ordinary siblings, such as a tab bar, are not and must not count as covering.
+  private fun isBelowAnotherScreen(view: View): Boolean {
+    if (!isFragmentRoot(view)) return false
+    val container = view.parent as? ViewGroup ?: return false
+    for (index in container.indexOfChild(view) + 1 until container.childCount) {
+      val sibling = container.getChildAt(index)
+      if (sibling.visibility == View.VISIBLE && isFragmentRoot(sibling)) return true
+    }
+    return false
+  }
+
+  private fun isFragmentRoot(view: View) =
+    view.getTag(androidx.fragment.R.id.fragment_container_view_tag) != null
 
   private fun updateBackEligibility(eligible: Boolean) {
     if (backEligible == eligible) return

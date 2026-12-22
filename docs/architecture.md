@@ -407,8 +407,9 @@ the pushed entry; retained pages are released after the shared host settles.
 
 The tray's transition host uses the same local bounds as the sheet. On iOS its
 container attaches to the Fabric anchor so the entire tray moves with its screen.
-On Android, the navigator handles hardware Back when it detaches the screen or
-blocks focus on its descendants. The tray stays open in both cases.
+On Android, the navigator handles hardware Back when it detaches the screen,
+blocks focus on its descendants, or shows another screen above it. The tray stays
+open in each case.
 
 On iOS, covering a screen while its sheet is moving cancels the sheet's settlement
 event. The tray then settles once the sheet reports its target position on several
